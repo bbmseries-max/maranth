@@ -60,32 +60,61 @@ export class AuthService {
       this.unsubscribeCashiers();
     }
 
-    this.unsubscribeCashiers = onSnapshot(collection(db, 'cashiers'), snapshot => {
-      const list: CashierAccount[] = snapshot.docs.map(d => {
-        const data = d.data() as CashierAccount;
-        return {
-          username: data.username || d.id,
-          pin: String(data.pin ?? ''),
-          role: data.role === 'admin' ? 'admin' : 'cashier',
-          isApproved: Boolean(data.isApproved),
-          createdAt: data.createdAt
-        };
-      });
-
-      this._registeredCashiers.set(list);
-      this._isCashiersLoaded.set(true);
-
-      // Immediately revoke active session if an admin disables the logged-in cashier
-      const activeUser = this._currentCashier();
-      if (activeUser && list.length > 0) {
-        const record = list.find(c => c.username.toLowerCase() === activeUser.toLowerCase());
-        if (record && !record.isApproved) {
-          this.logoutCashier();
-        } else if (record && record.role !== this._currentRole()) {
-          this._currentRole.set(record.role);
+    // 1. Hydrate immediately from localStorage so login works even if Firestore is slow or offline
+    if (typeof localStorage !== 'undefined') {
+      const cached = localStorage.getItem('maranth_cashiers');
+      if (cached) {
+        try {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            this._registeredCashiers.set(parsed);
+            this._isCashiersLoaded.set(true);
+          }
+        } catch {
+          // Ignore malformed cache
         }
       }
-    });
+    }
+
+    // 2. Listen to Firestore 'cashiers' collection with error fallback
+    this.unsubscribeCashiers = onSnapshot(
+      collection(db, 'cashiers'),
+      (snapshot) => {
+        const list: CashierAccount[] = snapshot.docs.map((d) => {
+          const data = d.data() as CashierAccount;
+          return {
+            username: data.username || d.id,
+            pin: String(data.pin ?? ''),
+            role: data.role === 'admin' ? 'admin' : 'cashier',
+            isApproved: Boolean(data.isApproved),
+            createdAt: data.createdAt
+          };
+        });
+
+        if (list.length > 0) {
+          this._registeredCashiers.set(list);
+          if (typeof localStorage !== 'undefined') {
+            localStorage.setItem('maranth_cashiers', JSON.stringify(list));
+          }
+        }
+        this._isCashiersLoaded.set(true);
+
+        // Immediately revoke active session if an admin disables the logged-in cashier
+        const activeUser = this._currentCashier();
+        if (activeUser && list.length > 0) {
+          const record = list.find((c) => c.username.toLowerCase() === activeUser.toLowerCase());
+          if (record && !record.isApproved) {
+            this.logoutCashier();
+          } else if (record && record.role !== this._currentRole()) {
+            this._currentRole.set(record.role);
+          }
+        }
+      },
+      (err) => {
+        console.warn('[AuthService] Using cached cashiers (Firestore blocked):', err?.message || err);
+        this._isCashiersLoaded.set(true);
+      }
+    );
   }
 
   /**

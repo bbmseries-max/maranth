@@ -1,5 +1,17 @@
 import { Injectable, signal } from '@angular/core';
-import { Firestore, collection, doc, setDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
+import {
+  Firestore,
+  collection,
+  doc,
+  setDoc,
+  deleteDoc,
+  onSnapshot,
+  getDocs,
+  getDocsFromServer,
+  query,
+  orderBy,
+  limit
+} from 'firebase/firestore';
 import { Product, Category, Supplier } from './pos-data.models';
 
 export interface SpoilageLog {
@@ -30,57 +42,139 @@ export class CatalogService {
   private unsubscribers: (() => void)[] = [];
 
   /**
-   * Attaches the Firestore instance from SalesService and starts real-time catalog sync.
+   * Attaches the Firestore instance from SalesService and starts quota-safe catalog sync.
    */
   public bindFirestore(db: Firestore): void {
     this.db = db;
     this.unsubscribers.forEach(unsub => unsub());
     this.unsubscribers = [];
 
-    this.syncCollection('products', this._products, 'maranth_products', (docs) =>
+    const normalizeProducts = (docs: any[]): Product[] =>
+      docs.map((p: any) => ({
+        ...p,
+        isWeighted: p.isWeighted === true || String(p.isWeighted).trim().toLowerCase() === 'true'
+      }));
+
+    // 1. Load products once via getDocs + localStorage cache (prevents full-catalog re-downloads)
+    void this.loadProductsOnce(normalizeProducts);
+
+    // 2. Sync lightweight collections & recent spoilage logs with localStorage fallback
+    this.syncCollection('categories', this._categories, 'maranth_categories');
+    this.syncCollection('suppliers', this._suppliers, 'maranth_suppliers');
+    this.syncCollection('spoilageLogs', this._spoilageLogs, 'maranth_spoilageLogs', undefined, 100);
+  }
+
+  public async loadProductsOnce(
+    transform: (raw: any[]) => Product[] = (docs) =>
       docs.map((p: any) => ({
         ...p,
         isWeighted: p.isWeighted === true || String(p.isWeighted).trim().toLowerCase() === 'true'
       }))
-    );
+  ): Promise<void> {
+    if (typeof localStorage !== 'undefined') {
+      const cached = localStorage.getItem('maranth_products');
+      if (cached) {
+        try {
+          const parsed = JSON.parse(cached);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            this._products.set(transform(parsed));
+          }
+        } catch {}
+      }
+    }
 
-    this.syncCollection('categories', this._categories, 'maranth_categories');
-    this.syncCollection('suppliers', this._suppliers, 'maranth_suppliers');
-    this.syncCollection('spoilageLogs', this._spoilageLogs, 'maranth_spoilageLogs');
+    if (!this.db) return;
+
+    try {
+      let snapshot;
+      try {
+        snapshot = await getDocsFromServer(collection(this.db, 'products'));
+      } catch {
+        snapshot = await getDocs(collection(this.db, 'products'));
+      }
+
+      console.log('[CatalogService] Loaded products from Firestore:', snapshot.size);
+
+      if (!snapshot.empty) {
+        const rawDocs = snapshot.docs.map(d => ({ id: d.id, ...d.data() }));
+        const normalized = transform(rawDocs);
+        this._products.set(normalized);
+        this.persistLocal('maranth_products', normalized);
+      }
+    } catch (err) {
+      console.warn('[CatalogService] Failed to fetch products from Firestore:', err);
+    }
   }
 
   private syncCollection<T>(
     collectionName: string,
     targetSignal: { set: (val: T[]) => void },
     storageKey: string,
-    transform?: (raw: any[]) => T[]
+    transform?: (raw: any[]) => T[],
+    maxLimit?: number
   ): void {
-    if (!this.db) return;
-
-    const unsub = onSnapshot(collection(this.db, collectionName), (snapshot) => {
-      if (snapshot.empty && typeof localStorage !== 'undefined') {
-        const localData = localStorage.getItem(storageKey);
-        if (localData) {
-          try {
-            const parsed = JSON.parse(localData);
-            if (Array.isArray(parsed) && parsed.length > 0) {
-              parsed.forEach((item: any) => {
-                const docId = String(item.id || item.username);
-                setDoc(doc(this.db!, collectionName, docId), item);
-              });
-              return;
-            }
-          } catch {
-            // Ignore malformed legacy localStorage cache
+    if (typeof localStorage !== 'undefined') {
+      const localData = localStorage.getItem(storageKey);
+      if (localData) {
+        try {
+          const parsed = JSON.parse(localData);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            targetSignal.set(transform ? transform(parsed) : (parsed as T[]));
           }
+        } catch {
+          // Ignore malformed legacy localStorage cache
         }
       }
+    }
 
-      const rawDocs = snapshot.docs.map(d => d.data());
-      targetSignal.set(transform ? transform(rawDocs) : (rawDocs as T[]));
-    });
+    if (!this.db) return;
+
+    const colRef = collection(this.db, collectionName);
+    const q = maxLimit
+      ? query(colRef, orderBy('timestamp', 'desc'), limit(maxLimit))
+      : colRef;
+
+    const unsub = onSnapshot(
+      q,
+      (snapshot) => {
+        if (snapshot.empty && typeof localStorage !== 'undefined') {
+          const localData = localStorage.getItem(storageKey);
+          if (localData) {
+            try {
+              const parsed = JSON.parse(localData);
+              if (Array.isArray(parsed) && parsed.length > 0) {
+                parsed.forEach((item: any) => {
+                  const docId = String(item.id || item.username);
+                  setDoc(doc(this.db!, collectionName, docId), item);
+                });
+                return;
+              }
+            } catch {
+              // Ignore malformed cache
+            }
+          }
+        }
+
+        const rawDocs = snapshot.docs.map(d => d.data());
+        const resolved = transform ? transform(rawDocs) : (rawDocs as T[]);
+        targetSignal.set(resolved);
+        this.persistLocal(storageKey, resolved);
+      },
+      (err) => {
+        console.warn(`[CatalogService] Listener paused for ${collectionName}:`, err?.message || err);
+      }
+    );
 
     this.unsubscribers.push(unsub);
+  }
+
+  private persistLocal(key: string, data: unknown): void {
+    if (typeof localStorage === 'undefined') return;
+    try {
+      localStorage.setItem(key, JSON.stringify(data));
+    } catch {
+      // Ignore storage quota errors
+    }
   }
 
   // --- LOOKUP HELPERS ---
@@ -120,6 +214,7 @@ export class CatalogService {
       }
       return [...list, payload];
     });
+    this.persistLocal('maranth_products', this._products());
 
     if (this.db) {
       setDoc(doc(this.db, 'products', idStr), payload);
@@ -129,6 +224,8 @@ export class CatalogService {
   public deleteProduct(productId: string): void {
     const idStr = productId.toString();
     this._products.update(list => list.filter(p => String(p.id) !== idStr));
+    this.persistLocal('maranth_products', this._products());
+
     if (this.db) {
       deleteDoc(doc(this.db, 'products', idStr));
     }
@@ -163,6 +260,7 @@ export class CatalogService {
       }
       return [...list, payload];
     });
+    this.persistLocal('maranth_categories', this._categories());
 
     if (this.db) {
       setDoc(doc(this.db, 'categories', idStr), payload);
@@ -180,6 +278,7 @@ export class CatalogService {
       }
       return [...list, payload];
     });
+    this.persistLocal('maranth_suppliers', this._suppliers());
 
     if (this.db) {
       setDoc(doc(this.db, 'suppliers', idStr), payload);
@@ -197,6 +296,8 @@ export class CatalogService {
     };
 
     this._spoilageLogs.update(logs => [...logs, log]);
+    this.persistLocal('maranth_spoilageLogs', this._spoilageLogs());
+
     if (this.db) {
       setDoc(doc(this.db, 'spoilageLogs', log.id), log);
     }

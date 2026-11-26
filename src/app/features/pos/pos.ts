@@ -30,6 +30,7 @@ export class PosComponent implements AfterViewInit {
   public router = inject(Router);
   public barcodeService = inject(BarcodeService);
   private scanBurstTimer: any = null;
+  public isLookingUpOnline = signal<boolean>(false);
 
   @ViewChild('searchInput') searchInput!: ElementRef<HTMLInputElement>;
   @ViewChild(ShoppingBasketComponent) basketComponent?: ShoppingBasketComponent;
@@ -44,6 +45,68 @@ export class PosComponent implements AfterViewInit {
   public editingProduct = signal<Product | null>(null);
   public editForm: Partial<Product> = {};
 
+  // 1. Add Quick-Create modal state right under `public editForm: Partial<Product> = {};`
+public quickCreateModal = signal<{
+  barcode: string;
+  name: string;
+  price: number | null;
+  vatPercent: 13 | 24;
+  stockQuantity: number;
+  expireDate?: string;
+  saveToCatalog: boolean;
+} | null>(null);
+
+// 2. Update `isAnyLocalModalOpen` so PosSearchFocusDirective yields focus while typing:
+public isAnyLocalModalOpen = computed(() => {
+  return (
+    !!this.editingProduct() ||
+    !!this.quickCreateModal() ||
+    !!this.basketComponent?.isReturnModalOpen() ||
+    !!this.basketComponent?.editingLine()
+  );
+});
+
+public openQuickCreate(barcode = '', expireDate?: string): void {
+  this.quickCreateModal.set({
+    barcode,
+    name: '',
+    price: null,
+    vatPercent: 24,
+    stockQuantity: 10,
+    expireDate,
+    saveToCatalog: !!barcode // Default: save to DB if scanned barcode, one-off MISC if blank
+  });
+}
+
+public closeQuickCreate(): void {
+  this.quickCreateModal.set(null);
+  this.salesService.triggerSearchFocus();
+}
+
+public confirmQuickCreate(): void {
+  const form = this.quickCreateModal();
+  if (!form || !form.price || form.price <= 0) return;
+
+  if (form.saveToCatalog && form.barcode.trim()) {
+    this.salesService.quickCreateAndAdd(
+      form.barcode,
+      form.name || `ΕΙΔΟΣ ${form.barcode}`,
+      Number(form.price),
+      form.vatPercent,
+      Number(form.stockQuantity) || 1,
+      form.expireDate
+    );
+  } else {
+    this.salesService.addQuickMiscItem(
+      form.name || 'ΔΙΑΦΟΡΑ ΕΙΔΗ',
+      Number(form.price),
+      form.vatPercent,
+      1
+    );
+  }
+  this.closeQuickCreate();
+}
+
   // Categories source
   public categories = this.salesService.categories;
 
@@ -51,11 +114,6 @@ export class PosComponent implements AfterViewInit {
   public dailyNote = signal<string>(
     typeof localStorage !== 'undefined' ? localStorage.getItem('maranth_daily_note') || '' : ''
   );
-
-  // Combined modal check for directive focus blocking
-  public isAnyLocalModalOpen = computed(() => {
-    return !!this.editingProduct() || !!this.basketComponent?.isReturnModalOpen();
-  });
 
   constructor() {
     effect(() => {
@@ -299,64 +357,56 @@ private isStructuredGs1Input(val: string): boolean {
     const trimmed = this.searchQuery().trim();
     if (!trimmed) return;
 
-  // 1. Try exact 1D or full GS1 2D resolution first
-  const scanResult = this.salesService.scanBarcodeExact(trimmed);
+    // 1. Try exact 1D or full GS1 2D resolution first
+    const scanResult = this.salesService.scanBarcodeExact(trimmed);
 
-  if (scanResult === 'added') {
-    this.searchQuery.set('');
-    return;
+    if (scanResult === 'added') {
+      this.searchQuery.set('');
+      return;
+    }
+
+    if (scanResult === 'qr_blocked') {
+      this.searchQuery.set('');
+      this.salesService.activeModal.set({
+        type: 'warning',
+        title: '⚠️ Μη έγκυρο QR Code',
+        message: 'Το QR code που σαρώθηκε δεν περιέχει έγκυρο κωδικό προϊόντος (GTIN).',
+        value: '',
+        onConfirm: () => {
+          this.salesService.closeModal();
+          this.salesService.triggerSearchFocus();
+        }
+      });
+      return;
+    }
+
+    // 2. Valid GS1 2D barcode not yet in catalog -> open Quick-Create with extracted EAN-13
+    const gs1 = this.barcodeService.parseGs1Barcode(trimmed);
+    if (gs1) {
+      this.searchQuery.set('');
+      this.openQuickCreate(gs1.ean13, gs1.expireDate || undefined);
+      return;
+    }
+
+    // 3. Single fallback lookup (no duplicate q / matches declarations)
+    const q = trimmed.toLowerCase();
+    const matches = this.salesService.products().filter(p =>
+      p.isActive !== false &&
+      (
+        p.name.toLowerCase().includes(q) ||
+        String(p.barcode ?? '').toLowerCase() === q ||
+        (Array.isArray(p.altBarcodes) && p.altBarcodes.some(a => String(a).toLowerCase() === q))
+      )
+    );
+
+    if (matches.length === 1) {
+      this.salesService.addToBasket(matches[0]);
+      this.searchQuery.set('');
+    } else if (matches.length === 0 && /^\d{4,14}$/.test(trimmed)) {
+      this.searchQuery.set('');
+      this.openQuickCreate(trimmed);
+    }
   }
-
-  if (scanResult === 'qr_blocked') {
-    this.searchQuery.set('');
-    this.salesService.activeModal.set({
-      type: 'warning',
-      title: '⚠️ Μη έγκυρο QR Code',
-      message: 'Το QR code που σαρώθηκε δεν περιέχει έγκυρο κωδικό προϊόντος (GTIN).',
-      value: '',
-      onConfirm: () => {
-        this.salesService.closeModal();
-        this.salesService.triggerSearchFocus();
-      }
-    });
-    return;
-  }
-
-  // 2. If it was a valid GS1 2D barcode whose GTIN isn't in your catalog yet,
-  //    show the extracted EAN-13 (and expiration date if present) instead of failing silently
-  const gs1 = this.barcodeService.parseGs1Barcode(trimmed);
-  if (gs1) {
-    this.searchQuery.set('');
-    const expNote = gs1.expireDate ? `\nΗμ. Λήξης (AI 17): ${gs1.expireDate}` : '';
-    this.salesService.activeModal.set({
-      type: 'warning',
-      title: '🔍 Άγνωστο Προϊόν GS1 2D',
-      message: `Το προϊόν με EAN-13 ${gs1.ean13} δεν βρέθηκε στην αποθήκη.${expNote}`,
-      value: '',
-      onConfirm: () => {
-        this.salesService.closeModal();
-        this.salesService.triggerSearchFocus();
-      }
-    });
-    return;
-  }
-
-  // ✅ Self-contained fallback against active catalog products:
-  const q = trimmed.toLowerCase();
-  const matches = this.salesService.products().filter(p =>
-    p.isActive !== false &&
-    (
-      p.name.toLowerCase().includes(q) ||
-      String(p.barcode ?? '').toLowerCase() === q ||
-      (Array.isArray(p.altBarcodes) && p.altBarcodes.some(a => String(a).toLowerCase() === q))
-    )
-  );
-
-  if (matches.length === 1) {
-    this.salesService.addToBasket(matches[0]);
-    this.searchQuery.set('');
-  }
-}
 
   public handleProductClick(prod: Product): void {
     if (!this.checkExpiredGuard(prod)) {

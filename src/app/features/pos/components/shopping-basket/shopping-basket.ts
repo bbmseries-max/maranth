@@ -31,6 +31,46 @@ export class ShoppingBasketComponent {
   public isReturnModalOpen = signal<boolean>(false);
   public isDispatching = signal<boolean>(false);
   public dispatchStatus = signal<string | null>(null);
+  public editingLine = signal<{
+  productId: string;
+  isRefund: boolean;
+  name: string;
+  price: number;
+  quantity: number;
+  taxRate: number;
+  saveToCatalog: boolean;
+} | null>(null);
+
+public openLineEdit(item: any): void {
+  const rawVat = Number(item.product.taxRate ?? item.product.vatRate ?? 24);
+  this.editingLine.set({
+    productId: String(item.product.id),
+    isRefund: !!item.isRefund,
+    name: item.product.name,
+    price: Number(item.product.price),
+    quantity: Number(item.quantity),
+    taxRate: rawVat === 13 || rawVat === 2 ? 13 : 24,
+    saveToCatalog: false
+  });
+}
+
+public saveLineEdit(): void {
+  const line = this.editingLine();
+  if (!line) return;
+  this.salesService.updateBasketLine(
+    line.productId,
+    line.isRefund,
+    {
+      name: line.name,
+      price: Number(line.price),
+      quantity: Number(line.quantity),
+      taxRate: Number(line.taxRate)
+    },
+    line.saveToCatalog
+  );
+  this.editingLine.set(null);
+  this.salesService.triggerSearchFocus();
+}
 
   // Common Greek vendor presets for 1-click selection
   public readonly vendorPresets: SupplierOption[] = [

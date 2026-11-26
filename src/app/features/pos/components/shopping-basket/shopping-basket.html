@@ -1,6 +1,6 @@
 <div class="flex flex-col h-full bg-base font-sans relative">
   
-  <!-- Basket Header with Return Action safely isolated at top right -->
+  <!-- Basket Header with Fiscal Mode Toggle & Return Action -->
   <div class="flex justify-between items-center px-4 py-3 bg-white border-b border-line flex-shrink-0 z-10 shadow-sm">
     <div class="flex items-center gap-2 text-primary">
       <span class="text-xl">🛒</span>
@@ -8,6 +8,17 @@
     </div>
 
     <div class="flex items-center gap-2">
+      <!-- Single Fiscal Toggle Pill (Stock Only vs InfoPos eXS II) -->
+      <button type="button"
+              (click)="salesService.toggleFiscalMode()"
+              title="Εναλλαγή: Μόνο Αποθήκη ή Αποστολή Απόδειξης στο InfoPos eXS II"
+              class="px-2.5 py-1 rounded-full text-xs font-extrabold transition-all active:scale-95 flex items-center gap-1.5 border"
+              [ngClass]="salesService.fiscalMode() === 'FISCAL_EXS2'
+                ? 'bg-emerald-600 text-white border-emerald-700 shadow-sm'
+                : 'bg-slate-100 text-slate-700 border-slate-300 hover:bg-slate-200'">
+        <span>{{ salesService.fiscalMode() === 'FISCAL_EXS2' ? '● eXS II: ON' : '○ Stock Only' }}</span>
+      </button>
+
       <!-- 🚚 Return Action (Far from cash/card controls) -->
       @if (salesService.basket().length > 0) {
         <button type="button"
@@ -43,11 +54,13 @@
                  'bg-blue-50 border-blue-400': salesService.highlightedItemId() === item.product.id
                }">
             
-            <!-- Item Info -->
-            <div class="flex flex-col flex-1 min-w-0 pr-2">
-              <span class="text-sm font-bold text-primary truncate">
+            <!-- Item Info (Tap to Edit Price / Qty / VAT) -->
+            <div (click)="openLineEdit(item)"
+                 title="Πάτημα για διόρθωση τιμής / ποσότητας / ΦΠΑ"
+                 class="flex flex-col flex-1 min-w-0 pr-2 cursor-pointer group">
+              <span class="text-sm font-bold text-primary truncate group-hover:text-blue-600 transition-colors">
                 @if (item.isRefund) { <span class="bg-red-100 text-red-700 px-1.5 py-0.5 rounded text-[10px] font-black mr-1 uppercase align-middle">Refund</span> }
-                {{ item.product.name }}
+                {{ item.product.name }} <span class="text-[11px] opacity-60 group-hover:opacity-100">✎</span>
               </span>
               <span class="text-xs text-muted font-semibold mt-0.5">
                 {{ formatMoney(item.product.price) }} / {{ item.product.isWeighted ? 'kg' : 'pc' }}
@@ -127,6 +140,80 @@
     </div>
 
   </div>
+
+  <!-- INLINE BASKET LINE EDIT MODAL -->
+  @if (editingLine(); as line) {
+    <div class="fixed inset-0 bg-slate-900/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+      <div class="bg-white rounded-2xl max-w-sm w-full p-5 shadow-2xl border border-slate-200 space-y-4">
+        
+        <div class="flex items-center justify-between border-b border-slate-100 pb-3">
+          <div class="flex items-center gap-2">
+            <span class="text-lg">✎</span>
+            <h3 class="font-bold text-slate-800 text-sm">Διόρθωση Γραμμής Καλαθιού</h3>
+          </div>
+          <button type="button" (click)="editingLine.set(null); salesService.triggerSearchFocus()" class="text-slate-400 hover:text-slate-600 font-bold text-lg">×</button>
+        </div>
+
+        <div class="space-y-3 text-xs">
+          <div>
+            <label class="block font-bold text-slate-700 mb-1">Περιγραφή</label>
+            <input type="text"
+                   [(ngModel)]="line.name"
+                   class="w-full rounded-lg border border-slate-300 p-2 font-semibold text-slate-800" />
+          </div>
+
+          <div class="grid grid-cols-3 gap-2">
+            <div>
+              <label class="block font-bold text-slate-700 mb-1">Τιμή (€)</label>
+              <input type="number"
+                     step="0.01"
+                     [(ngModel)]="line.price"
+                     (keyup.enter)="saveLineEdit()"
+                     class="w-full rounded-lg border border-slate-300 p-2 font-bold text-slate-800" />
+            </div>
+
+            <div>
+              <label class="block font-bold text-slate-700 mb-1">Ποσότητα</label>
+              <input type="number"
+                     step="0.001"
+                     [(ngModel)]="line.quantity"
+                     (keyup.enter)="saveLineEdit()"
+                     class="w-full rounded-lg border border-slate-300 p-2 font-bold text-slate-800" />
+            </div>
+
+            <div>
+              <label class="block font-bold text-slate-700 mb-1">ΦΠΑ</label>
+              <select [(ngModel)]="line.taxRate" class="w-full rounded-lg border border-slate-300 p-2 font-bold text-slate-800">
+                <option [ngValue]="13">13%</option>
+                <option [ngValue]="24">24%</option>
+              </select>
+            </div>
+          </div>
+
+          @if (!line.productId.startsWith('MISC-')) {
+            <label class="flex items-center gap-2 pt-1 font-semibold text-slate-600 cursor-pointer">
+              <input type="checkbox" [(ngModel)]="line.saveToCatalog" class="rounded text-blue-600" />
+              <span>Ενημέρωση μόνιμα και στην αποθήκη (DB)</span>
+            </label>
+          }
+        </div>
+
+        <div class="flex gap-2 pt-2">
+          <button type="button"
+                  (click)="editingLine.set(null); salesService.triggerSearchFocus()"
+                  class="flex-1 py-2 rounded-xl text-xs font-bold text-slate-600 bg-slate-100 hover:bg-slate-200 transition">
+            Άκυρο
+          </button>
+          <button type="button"
+                  (click)="saveLineEdit()"
+                  class="flex-1 py-2 rounded-xl text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 active:scale-95 transition shadow-sm">
+            Εφαρμογή
+          </button>
+        </div>
+
+      </div>
+    </div>
+  }
 
   <!-- SUPPLIER SELECTION & HANDOVER MODAL -->
   @if (isReturnModalOpen()) {

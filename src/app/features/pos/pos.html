@@ -63,6 +63,85 @@
   </div>
 }
 
+@if (quickCreateModal(); as qm) {
+  <div class="fixed inset-0 bg-slate-900/60 backdrop-blur-sm z-[99998] flex items-center justify-center p-4">
+    <div class="bg-panel rounded-2xl shadow-2xl w-full max-w-md overflow-hidden flex flex-col animate-fade-in-up border border-line">
+      <div class="p-4 font-bold text-lg bg-amber-50 border-b border-amber-200 text-amber-900 flex items-center justify-between">
+        <span>{{ qm.barcode ? '➕ Νέο Προϊόν (' + qm.barcode + ')' : '⚡ Γρήγορη Χρέωση / Διάφορα' }}</span>
+        @if (isLookingUpOnline()) {
+          <span class="text-xs font-bold text-blue-600 animate-pulse">🌐 Αναζήτηση...</span>
+        } @else if (qm.name && qm.barcode) {
+          <span class="text-xs font-bold text-emerald-700">✓ Online Match</span>
+        }
+      </div>
+
+      <div class="p-6 bg-panel space-y-4">
+        <div class="flex flex-col gap-1.5">
+          <label class="text-xs font-bold text-muted uppercase tracking-wider">Περιγραφή</label>
+          <input type="text"
+                 [(ngModel)]="qm.name"
+                 placeholder="π.χ. ΔΙΑΦΟΡΑ ΕΙΔΗ"
+                 class="px-3 py-2.5 rounded-xl border border-slate-300 bg-base text-primary font-bold focus:outline-none focus:ring-2 focus:ring-blue-500" />
+        </div>
+
+        <div class="grid grid-cols-2 gap-4">
+          <div class="flex flex-col gap-1.5">
+            <label class="text-xs font-bold text-muted uppercase tracking-wider">Τιμή (€)</label>
+            <input type="number"
+                   step="0.01"
+                   [(ngModel)]="qm.price"
+                   (keyup.enter)="confirmQuickCreate()"
+                   placeholder="0.00"
+                   autofocus
+                   class="px-3 py-2.5 rounded-xl border-2 border-emerald-500 bg-emerald-50 text-emerald-900 font-black text-base focus:outline-none focus:ring-2 focus:ring-emerald-600" />
+          </div>
+
+          <div class="flex flex-col gap-1.5">
+            <label class="text-xs font-bold text-muted uppercase tracking-wider">ΦΠΑ</label>
+            <select [(ngModel)]="qm.vatPercent"
+                    class="px-3 py-2.5 rounded-xl border border-slate-300 bg-base text-primary font-bold focus:outline-none focus:ring-2 focus:ring-blue-500">
+              <option [ngValue]="0">0% (τσιγάρα & κάρτες)</option>
+              <option [ngValue]="24">06% (φαρμακευτηκά Είδη)</option>
+              <option [ngValue]="13">13% (Τρόφιμα/Καφές)</option>
+              <option [ngValue]="24">24% (Λοιπά Είδη)</option>
+            </select>
+          </div>
+        </div>
+
+        @if (qm.barcode) {
+          <div class="p-3 rounded-xl bg-base border border-line flex items-center justify-between gap-2">
+            <label class="flex items-center gap-2 text-xs font-bold text-primary cursor-pointer">
+              <input type="checkbox" [(ngModel)]="qm.saveToCatalog" class="rounded text-emerald-600" />
+              <span>Αποθήκευση στην αποθήκη</span>
+            </label>
+            @if (qm.saveToCatalog) {
+              <div class="flex items-center gap-1.5 text-xs font-bold text-muted">
+                <span>Stock:</span>
+                <input type="number"
+                       [(ngModel)]="qm.stockQuantity"
+                       class="w-16 px-2 py-1 rounded-lg border border-slate-300 bg-panel text-primary text-center font-bold" />
+              </div>
+            }
+          </div>
+        }
+      </div>
+
+      <div class="p-4 border-t border-slate-200 bg-base flex justify-end gap-3">
+        <button type="button"
+                (click)="quickCreateModal.set(null); salesService.triggerSearchFocus()"
+                class="px-5 py-2.5 font-bold rounded-xl text-muted hover:bg-slate-200 active:scale-95 transition-all">
+          Ακύρωση
+        </button>
+        <button type="button"
+                (click)="confirmQuickCreate()"
+                class="px-5 py-2.5 font-bold rounded-xl bg-emerald-600 text-white shadow-md hover:bg-emerald-700 active:scale-95 transition-all">
+          ✓ Προσθήκη
+        </button>
+      </div>
+    </div>
+  </div>
+}
+
 <div class="h-screen flex flex-col bg-hover font-sans">
   
   <!-- 1. THE SKY HEADER -->
@@ -150,8 +229,53 @@
         </div>
       </div>
 
-      <!-- 4. COLLAPSIBLE CATEGORIES CONTENT -->
+      <!-- 4A. NEWLY ADDED PRODUCTS QUEUE (Quick Edit after sale) -->
       <details class="group border-b border-slate-800" open>
+        <summary class="flex justify-between items-center w-full p-3 font-bold text-amber-300 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer list-none outline-none">
+          <div class="flex items-center gap-2">
+            <span>🆕 Νέα Προϊόντα</span>
+            @if (salesService.newlyAddedProducts().length > 0) {
+              <span class="bg-amber-500 text-slate-950 text-[11px] font-black px-2 py-0.5 rounded-full">
+                {{ salesService.newlyAddedProducts().length }}
+              </span>
+            }
+          </div>
+          <span class="text-xs transition-transform duration-300 group-open:rotate-180">🔽</span>
+        </summary>
+
+        <div class="max-h-[210px] overflow-y-auto flex flex-col bg-slate-950/50 hide-scrollbar shadow-inner">
+          @for (prod of salesService.newlyAddedProducts(); track prod.id) {
+            <div class="flex items-center justify-between px-3 py-2.5 border-b border-slate-800/50 last:border-none hover:bg-slate-800/80 transition-colors gap-2">
+              <!-- Tap item to open Quick Edit modal -->
+              <button type="button"
+                      (click)="openQuickEdit(getLiveProduct(prod), $event)"
+                      class="flex-1 text-left min-w-0 focus:outline-none group/item">
+                <div class="text-[13px] font-bold text-slate-200 group-hover/item:text-amber-300 truncate">
+                  ✏️ {{ getLiveProduct(prod).name }}
+                </div>
+                <div class="text-[11px] font-mono text-slate-400">
+                  {{ formatMoney(getLiveProduct(prod).price) }} • Stock: {{ getLiveProduct(prod).stockQuantity }}
+                </div>
+              </button>
+
+              <!-- Remove from queue after reviewing/editing -->
+              <button type="button"
+                      (click)="salesService.dismissNewProduct(prod.id); $event.stopPropagation()"
+                      title="Ολοκληρώθηκε ο έλεγχος — Αφαίρεση από τη λίστα"
+                      class="px-2 py-1 rounded-lg text-xs font-black bg-emerald-600/20 text-emerald-400 hover:bg-emerald-600 hover:text-white border border-emerald-600/40 transition-colors flex-shrink-0">
+                ✓
+              </button>
+            </div>
+          } @empty {
+            <div class="px-4 py-3 text-xs text-slate-500 italic">
+              Κανένα νέο προϊόν προς έλεγχο.
+            </div>
+          }
+        </div>
+      </details>
+
+      <!-- 4B. COLLAPSIBLE CATEGORIES CONTENT (Closed on open) -->
+      <details class="group border-b border-slate-800">
         <summary class="flex justify-between items-center w-full p-3 font-bold text-slate-300 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer list-none outline-none">
           <span>📁 Categories</span>
           <span class="text-xs transition-transform duration-300 group-open:rotate-180">🔽</span>
@@ -211,7 +335,6 @@
 
     <section class="flex-1 flex flex-col bg-base relative overflow-hidden">
       
-      <!-- Pinned Search Bar -->
 <!-- Pinned Search Bar -->
 <div class="bg-panel p-3 border-b border-slate-200 flex-shrink-0 shadow-sm z-10">
   <div class="flex items-center bg-hover border-2 border-slate-300 rounded-xl px-3 h-12 focus-within:border-blue-500 focus-within:bg-panel transition-colors">
@@ -237,6 +360,11 @@
         ✕
       </button>
     }
+    <button type="button"
+            (click)="openQuickCreate('')"
+            class="ml-2 px-3 py-1.5 rounded-lg text-xs font-extrabold bg-amber-500 text-white hover:bg-amber-600 active:scale-95 transition-all whitespace-nowrap flex-shrink-0 shadow-sm">
+      + Διάφορα / Νέο
+    </button>
   </div>
 </div>
 

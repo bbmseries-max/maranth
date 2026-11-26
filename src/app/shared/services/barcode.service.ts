@@ -8,6 +8,13 @@ export interface Gs1ParsedData {
   batchLot?: string;
 }
 
+export interface ExternalProductMatch {
+  barcode: string;
+  name: string;
+  suggestedVat: 13 | 24;
+  expireDate?: string;
+}
+
 export interface BarcodeMatchResult {
   status: 'matched' | 'qr_blocked' | 'not_found';
   product?: Product;
@@ -19,15 +26,10 @@ export interface BarcodeMatchResult {
   providedIn: 'root'
 })
 export class BarcodeService {
-  /**
-   * Detects non-product QR payloads (plain URLs, Wi-Fi strings, vCards, receipt hashes)
-   * that are NOT structured GS1 Digital Link product codes.
-   */
   public isNonProductQrPayload(raw: string): boolean {
     const input = (raw || '').trim();
     if (!input) return false;
 
-    // GS1 Digital Links contain /01/<14-digits> — allow those through to the GS1 parser
     if (/^https?:\/\/.+\/01\/\d{14}(?:\/|\?|#|$)/i.test(input)) {
       return false;
     }
@@ -42,10 +44,6 @@ export class BarcodeService {
     );
   }
 
-  /**
-   * Parses GS1 2D Barcodes (Sunrise 2027 Digital Link URLs or FNC1/Parenthesized Element Strings)
-   * extracting AI (01) GTIN-14 / EAN-13, AI (17) Expiration Date, and AI (10) Batch/Lot.
-   */
   public parseGs1Barcode(rawScan: string): Gs1ParsedData | null {
     const input = (rawScan || '').trim();
     if (!input) return null;
@@ -57,7 +55,6 @@ export class BarcodeService {
     if (/^https?:\/\//i.test(input)) {
       const gtinMatch = input.match(/\/01\/(\d{14})(?:\/|\?|#|$)/);
       if (!gtinMatch) return null;
-
       gtin14 = gtinMatch[1];
 
       const expMatch = input.match(/(?:\/17\/|[?&]17=)(\d{6})(?:\/|\?|&|#|$)/);
@@ -90,9 +87,7 @@ export class BarcodeService {
 
       if (mm >= 1 && mm <= 12) {
         const fullYear = 2000 + yy;
-        if (dd === 0) {
-          dd = new Date(fullYear, mm, 0).getDate();
-        }
+        if (dd === 0) dd = new Date(fullYear, mm, 0).getDate();
         if (dd >= 1 && dd <= 31) {
           expireDate = `${fullYear}-${String(mm).padStart(2, '0')}-${String(dd).padStart(2, '0')}`;
         }
@@ -102,9 +97,6 @@ export class BarcodeService {
     return { gtin14, ean13, expireDate, batchLot };
   }
 
-  /**
-   * Matches a scanned string (1D EAN-13/8/UPC or 2D GS1) against the active product catalog.
-   */
   public resolveScan(rawInput: string, products: Product[]): BarcodeMatchResult {
     const trimmed = (rawInput || '').trim();
     if (!trimmed) return { status: 'not_found' };
@@ -135,5 +127,55 @@ export class BarcodeService {
       gs1Data,
       effectiveExpireDate: gs1Data?.expireDate || product.expire
     };
+  }
+
+  /**
+   * Queries Open Food Facts (13% VAT) and falls back to Open Beauty/Products Facts (24% VAT).
+   */
+  public async lookupOnlineCatalog(barcode: string): Promise<ExternalProductMatch | null> {
+    const clean = barcode.replace(/\D/g, '');
+    if (clean.length < 8) return null;
+
+    const endpoints: Array<{ url: string; isFoodDb: boolean }> = [
+      { url: `https://world.openfoodfacts.org/api/v2/product/${clean}.json?fields=product_name_el,product_name,brands,quantity,categories_tags`, isFoodDb: true },
+      { url: `https://world.openbeautyfacts.org/api/v2/product/${clean}.json?fields=product_name_el,product_name,brands,quantity,categories_tags`, isFoodDb: false }
+    ];
+
+    for (const ep of endpoints) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 3000);
+        const res = await fetch(ep.url, { signal: controller.signal });
+        clearTimeout(timer);
+
+        if (!res.ok) continue;
+        const data = await res.json();
+        if (data.status !== 1 || !data.product) continue;
+
+        const p = data.product;
+        const rawName = (p.product_name_el || p.product_name || '').trim();
+        if (!rawName) continue;
+
+        const brand = (p.brands || '').split(',')[0].trim();
+        const qty = (p.quantity || '').trim();
+        const name = [brand, rawName, qty]
+          .filter((part, idx) => part && (idx === 0 || !rawName.toLowerCase().includes(part.toLowerCase())))
+          .join(' ')
+          .slice(0, 48);
+
+        const tags: string[] = Array.isArray(p.categories_tags) ? p.categories_tags : [];
+        const isAlcohol = tags.some(t => t.includes('alcoholic') || t.includes('beers') || t.includes('wines') || t.includes('spirits'));
+
+        return {
+          barcode: clean,
+          name,
+          suggestedVat: ep.isFoodDb && !isAlcohol ? 13 : 24
+        };
+      } catch {
+        // Try next endpoint or fail silently
+      }
+    }
+
+    return null;
   }
 }
