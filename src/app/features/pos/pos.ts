@@ -31,6 +31,10 @@ export class PosComponent implements AfterViewInit {
   public barcodeService = inject(BarcodeService);
   private scanBurstTimer: any = null;
   public isLookingUpOnline = signal<boolean>(false);
+  // --- ΜΠΛΟΚΑΚΙ (CREDIT TABS) UI STATE ---
+  public isCreditTabModalOpen = signal<boolean>(false);
+  public isOpenTabsDrawerOpen = signal<boolean>(false);
+  public tabCustomerName = signal<string>('');
 
   @ViewChild('searchInput') searchInput!: ElementRef<HTMLInputElement>;
   @ViewChild(ShoppingBasketComponent) basketComponent?: ShoppingBasketComponent;
@@ -44,6 +48,12 @@ export class PosComponent implements AfterViewInit {
   // Quick edit product modal state
   public editingProduct = signal<Product | null>(null);
   public editForm: Partial<Product> = {};
+  public expandedDebitCustomer = signal<string | null>(null);
+
+  public toggleDebitExpand(customerName: string): void {
+    const key = customerName.toLowerCase();
+    this.expandedDebitCustomer.update((current) => (current === key ? null : key));
+  }
 
   // 1. Add Quick-Create modal state right under `public editForm: Partial<Product> = {};`
 public quickCreateModal = signal<{
@@ -66,17 +76,89 @@ public isAnyLocalModalOpen = computed(() => {
   );
 });
 
-public openQuickCreate(barcode = '', expireDate?: string): void {
-  this.quickCreateModal.set({
-    barcode,
-    name: '',
-    price: null,
-    vatPercent: 24,
-    stockQuantity: 10,
-    expireDate,
-    saveToCatalog: !!barcode // Default: save to DB if scanned barcode, one-off MISC if blank
-  });
-}
+  public async openQuickCreate(barcode = '', expireDate?: string): Promise<void> {
+    const cleanBarcode = barcode.trim();
+
+    this.quickCreateModal.set({
+      barcode: cleanBarcode,
+      name: '',
+      price: null,
+      vatPercent: 24,
+      stockQuantity: 10,
+      expireDate,
+      saveToCatalog: !!cleanBarcode
+    });
+
+    // Only query online databases when a real numeric barcode (8-14 digits) was scanned
+    if (!/^\d{8,14}$/.test(cleanBarcode)) {
+      this.isLookingUpOnline.set(false);
+      return;
+    }
+
+    this.isLookingUpOnline.set(true);
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 3500);
+
+    const sources: Array<{ baseUrl: string; defaultVat: 13 | 24 }> = [
+      { baseUrl: 'https://world.openfoodfacts.org', defaultVat: 13 },
+      { baseUrl: 'https://world.openbeautyfacts.org', defaultVat: 24 },
+      { baseUrl: 'https://world.openproductsfacts.org', defaultVat: 24 }
+    ];
+
+    try {
+      for (const source of sources) {
+        const url = `${source.baseUrl}/api/v2/product/${encodeURIComponent(cleanBarcode)}.json?fields=product_name_el,product_name,brands,quantity,categories_tags`;
+        const res = await fetch(url, {
+          signal: controller.signal,
+          headers: { 'User-Agent': 'MaranthPOS/1.0 (Athens Retail POS)' }
+        });
+
+        if (!res.ok) continue;
+        const data = await res.json();
+
+        if (data?.status === 1 && data?.product) {
+          const p = data.product;
+          const rawName = (p.product_name_el || p.product_name || '').trim();
+          const brand = (p.brands || '').split(',')[0].trim();
+          const size = (p.quantity || '').trim();
+
+          const parts: string[] = [];
+          if (brand && !rawName.toLowerCase().includes(brand.toLowerCase())) {
+            parts.push(brand);
+          }
+          if (rawName) parts.push(rawName);
+          if (size && !rawName.toLowerCase().includes(size.toLowerCase())) {
+            parts.push(size);
+          }
+
+          const formattedName = parts.join(' ').trim();
+          if (!formattedName) continue;
+
+          const tags: string[] = Array.isArray(p.categories_tags) ? p.categories_tags : [];
+          const is24Vat =
+            source.defaultVat === 24 ||
+            tags.some((t) =>
+              /alcoholic|beers|wines|spirits|sodas|sweetened-beverages|energy-drinks|cleaning|cosmetics|hygiene/i.test(t)
+            );
+
+          this.quickCreateModal.update((current) => {
+            if (!current || current.barcode !== cleanBarcode) return current;
+            return {
+              ...current,
+              name: current.name.trim() ? current.name : formattedName,
+              vatPercent: is24Vat ? 24 : 13
+            };
+          });
+          break; // Stop checking fallbacks once a match is found
+        }
+      }
+    } catch {
+      // Offline or timeout -> silently leave name blank for manual entry
+    } finally {
+      clearTimeout(timeoutId);
+      this.isLookingUpOnline.set(false);
+    }
+  }
 
 public closeQuickCreate(): void {
   this.quickCreateModal.set(null);
@@ -440,5 +522,84 @@ private isStructuredGs1Input(val: string): boolean {
   public onLogout(): void {
     this.salesService.logoutCashier();
     this.router.navigate(['/login']);
+  }
+
+  // Unique customer names from existing tabs for instant autocomplete
+  public existingTabCustomers = computed(() => {
+    const names = this.salesService
+      .creditTabs()
+      .map((t) => t.customerName?.trim())
+      .filter((n): n is string => !!n);
+    return Array.from(new Set(names)).sort();
+  });
+
+  public openCreateTabModal(): void {
+    if (this.salesService.basket().length === 0) return;
+    this.tabCustomerName.set('');
+    this.isCreditTabModalOpen.set(true);
+  }
+
+  public async confirmCreateCreditTab(): Promise<void> {
+    if (this.salesService.basket().length === 0) return;
+    const customer = this.tabCustomerName().trim() || 'Πελάτης Μπλοκάκι';
+    const created = await this.salesService.createCreditTab(customer);
+    this.isCreditTabModalOpen.set(false);
+    this.tabCustomerName.set('');
+
+    if (created) {
+      this.salesService.activeModal.set({
+        type: 'success',
+        title: '📒 Αποθηκεύτηκε στο Μπλοκάκι',
+        message: `${created.customerName} — €${created.grandTotal.toFixed(2)}\n(Η αποθήκη ενημερώθηκε)`,
+        value: '',
+        onConfirm: () => {
+          this.salesService.closeModal();
+          this.salesService.triggerSearchFocus();
+        }
+      });
+    }
+  }
+
+  public async settleTab(tabId: string, method: 'Cash' | 'Card'): Promise<void> {
+    const settled = await this.salesService.settleCreditTab(tabId, method);
+    if (settled) {
+      this.salesService.activeModal.set({
+        type: 'success',
+        title: '✅ Εξόφληση Μπλοκάκι',
+        message: `Ticket ${settled.id} — €${settled.grandTotal.toFixed(2)} (${method}) καταχωρήθηκε στις σημερινές πωλήσεις.`,
+        value: '',
+        onConfirm: () => {
+          this.salesService.closeModal();
+          this.salesService.triggerSearchFocus();
+        }
+      });
+    }
+  }
+
+  public async settleCreditTabFromBar(
+    tabIds: string[],
+    customerName: string,
+    method: 'Cash' | 'Card'
+  ): Promise<void> {
+    const count = await this.salesService.settleCustomerTabs(tabIds, method);
+    if (count === 0) return;
+
+    this.salesService.activeModal.set({
+      type: 'success',
+      title: '✅ Εξόφληση Μπλοκάκι',
+      message: `${customerName} (${count} ${count === 1 ? 'καρτέλα' : 'καρτέλες'}) εξοφλήθηκε με ${method}.`,
+      value: '',
+      onConfirm: () => {
+        this.salesService.closeModal();
+        this.salesService.triggerSearchFocus();
+      }
+    });
+
+    setTimeout(() => {
+      if (this.salesService.activeModal()?.title?.includes('Εξόφληση')) {
+        this.salesService.closeModal();
+        this.salesService.triggerSearchFocus();
+      }
+    }, 2000);
   }
 }

@@ -140,7 +140,6 @@ public actualCollectedRevenue = computed(() => {
       });
     });
 
-    // Also deduct today's logged spoilage/waste cost
     const targetDate = this.selectedDate();
     let spoilageLoss = 0;
     (this.salesService.spoilageLogs() || []).forEach((log: any) => {
@@ -153,7 +152,7 @@ public actualCollectedRevenue = computed(() => {
     });
 
     const totalProfit = Math.round((salesProfit - spoilageLoss) * 100) / 100;
-    return { totalProfit, salesProfit, spoilageLoss };
+    return { totalProfit, salesProfit: Math.round(salesProfit * 100) / 100, spoilageLoss: Math.round(spoilageLoss * 100) / 100 };
   });
 
   public topSellingProducts = computed(() => {
@@ -174,10 +173,16 @@ public actualCollectedRevenue = computed(() => {
   });
 
   public selectedTxnDetails = computed(() => {
-    const id = this.selectedTxnId();
-    if (!id) return null;
-    return this.salesService.transactions().find(tx => tx.id === id) || null;
-  });
+  const id = this.selectedTxnId();
+  if (!id) return null;
+  return (
+    this.filteredTransactions().find(tx => tx.id === id) ||
+    this.salesService.transactions().find(tx => tx.id === id) ||
+    null
+  );
+});
+  public selectedTxn = this.selectedTxnDetails;
+
 
   public weeklyPerformanceMetrics = computed(() => {
     const days: { dateStr: string, label: string, revenue: number, intensityPercentage: number }[] = [];
@@ -411,7 +416,7 @@ public actualCollectedRevenue = computed(() => {
     const targetDate = this.selectedDate();
     const wasteLogs = this.salesService.spoilageLogs ? this.salesService.spoilageLogs() : [];
     wasteLogs.forEach((log: any) => {
-      if (log.timestamp && log.timestamp.split('T')[0] === targetDate) {
+      if (log.timestamp && this.toLocalDateStr(log.timestamp) === targetDate) {
         const name = log.productName || 'Unknown';
         if (!reportMap.has(name)) {
           reportMap.set(name, { name, qtySold: 0, qtyWasted: 0, revenue: 0, costOfSold: 0, costOfWasted: 0, trueProfit: 0, isLoss: false });
@@ -616,4 +621,41 @@ public actualCollectedRevenue = computed(() => {
       }
     });
   }
+
+  // --- UPDATE PAYMENT METHOD (Cash / Card / Debit - Μπλοκάκι) ---
+  public async changeTransactionPayment(
+    tx: TransactionRecord,
+    newMethod: 'Cash' | 'Card' | 'Debit'
+  ): Promise<void> {
+    if (!tx || tx.paymentMethod === newMethod) return;
+
+    const updatedTx: TransactionRecord = {
+      ...tx,
+      paymentMethod: newMethod
+    };
+
+    // 1. Update SalesService signal & localStorage immediately (0 Firestore reads)
+    const updatedList = this.salesService.transactions().map((item) =>
+      item.id === tx.id ? updatedTx : item
+    );
+    this.salesService.transactions.set(updatedList);
+
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('maranth_transactions', JSON.stringify(updatedList));
+    }
+
+    // 2. Persist change to Firestore (1 write, 0 reads)
+    if (this.salesService.db) {
+      try {
+        await setDoc(
+          doc(this.salesService.db, 'transactions', tx.id),
+          { paymentMethod: newMethod },
+          { merge: true }
+        );
+      } catch (err) {
+        console.warn('[ReportsComponent] Failed to sync paymentMethod to Firestore:', err);
+      }
+    }
+  }
+  
 }

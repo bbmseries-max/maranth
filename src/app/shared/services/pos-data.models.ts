@@ -60,9 +60,25 @@ export interface TransactionRecord {
 }
 
 export interface POSModal {
-  type: 'warning' | 'success' | 'prompt';
+  type: 'warning' | 'success' | 'prompt' | 'confirm';
   title: string;
   message: string;
   value: string;
+  inputType?: 'text' | 'number' | 'date';
   onConfirm: (val: string) => void;
+}
+
+export interface CreditTab {
+  id: string;
+  customerName: string;
+  items: BasketItem[];
+  subtotal: number;
+  taxAmount: number;
+  grandTotal: number;
+  status: 'OPEN' | 'PAID';
+  createdAt: string;
+  createdBy: string;
+  paidAt?: string;
+  settledMethod?: 'Cash' | 'Card';
+  settledTransactionId?: string;
 }

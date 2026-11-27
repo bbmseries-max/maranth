@@ -193,46 +193,55 @@
       <div class="flex flex-col lg:flex-row gap-6 items-start no-print">
         
         <!-- Journal Ledger Table -->
-        <div class="lg:flex-[1.5] w-full bg-panel rounded-xl shadow-sm p-5 md:p-6 overflow-x-auto border border-line transition-colors">
-          <div class="flex justify-between items-center mb-5">
-            <h3 class="m-0 text-lg font-black text-primary">Journal Ledger Archive ({{ totalSalesCount() }} Tickets)</h3>
-            <button class="bg-red-500/10 hover:bg-red-500/20 text-red-500 border border-red-500/30 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors active:scale-95 focus:outline-none" 
-                    (click)="clearAllLedgerData()">
-              ⚠️ Clear Ledger
-            </button>
-          </div>
-          <table class="w-full border-collapse text-left text-sm whitespace-nowrap">
-            <thead>
-              <tr class="border-b-2 border-line text-muted font-extrabold text-xs uppercase tracking-wider">
-                <th class="py-3 px-2">Ticket ID</th>
-                <th class="py-3 px-2">Time</th>
-                <th class="py-3 px-2">Cashier</th>
-                <th class="py-3 px-2">Payment</th>
-                <th class="py-3 px-2 text-right">Amount</th>
-              </tr>
-            </thead>
-            <tbody>
-              @for (tx of filteredTransactions(); track tx.id) {
-                <tr class="border-b border-line cursor-pointer transition-colors"
-                    [ngClass]="selectedTxnId() === tx.id ? 'bg-blue-500/10' : 'hover:bg-hover'"
-                    (click)="selectTxn(tx.id)">
-                  <td class="py-3 px-2 font-mono font-bold text-blue-500">{{ tx.id.slice(-8) }}</td>
-                  <td class="py-3 px-2 font-semibold text-muted">{{ tx.timestamp | date:'HH:mm' }}</td>
-                  <td class="py-3 px-2 font-bold text-primary">{{ $any(tx).cashierId || $any(tx).cashierName || $any(tx).cashier || 'Unknown' }}</td>
-                  <td class="py-3 px-2">
-                    <span class="text-[11px] px-2 py-0.5 rounded-md font-bold border"
-                          [ngClass]="tx.paymentMethod === 'Cash' ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/30' : 'bg-violet-500/10 text-violet-500 border-violet-500/30'">
-                      {{ tx.paymentMethod }}
-                    </span>
-                  </td>
-                  <td class="py-3 px-2 text-right font-black text-primary">{{ formatMoney(tx.grandTotal) }}</td>
-                </tr>
-              } @empty {
-                <tr><td colspan="5" class="text-center text-muted font-bold py-12">No receipts found.</td></tr>
-              }
-            </tbody>
-          </table>
-        </div>
+<div class="lg:flex-[1.5] w-full bg-panel rounded-xl shadow-sm p-5 md:p-6 overflow-x-auto border border-line transition-colors">
+  <div class="flex justify-between items-center mb-5">
+    <h3 class="m-0 text-lg font-black text-primary">Journal Ledger Archive ({{ totalSalesCount() }} Tickets)</h3>
+    <button class="bg-red-500/10 hover:bg-red-500/20 text-red-500 border border-red-500/30 px-3 py-1.5 rounded-lg text-xs font-bold transition-colors active:scale-95 focus:outline-none" 
+            (click)="clearAllLedgerData()">
+      ⚠️ Clear Ledger
+    </button>
+  </div>
+  <table class="w-full border-collapse text-left text-sm whitespace-nowrap">
+    <thead>
+      <tr class="border-b-2 border-line text-muted font-extrabold text-xs uppercase tracking-wider">
+        <th class="py-3 px-2">Ticket ID</th>
+        <th class="py-3 px-2">Time</th>
+        <th class="py-3 px-2">Cashier</th>
+        <th class="py-3 px-2">Payment</th>
+        <th class="py-3 px-2 text-right">Amount</th>
+      </tr>
+    </thead>
+    <tbody>
+      @for (tx of filteredTransactions(); track tx.id) {
+        <tr class="border-b border-line cursor-pointer transition-colors"
+            [ngClass]="selectedTxnId() === tx.id ? 'bg-blue-500/10' : 'hover:bg-hover'"
+            (click)="selectTxn(tx.id)">
+          <td class="py-3 px-2 font-mono font-bold text-blue-500">{{ tx.id.slice(-8) }}</td>
+          <td class="py-3 px-2 font-semibold text-muted">{{ tx.timestamp | date:'HH:mm' }}</td>
+          <td class="py-3 px-2 font-bold text-primary">{{ $any(tx).cashierId || $any(tx).cashierName || $any(tx).cashier || 'Unknown' }}</td>
+          <td class="py-3 px-2" (click)="$event.stopPropagation()">
+            <select
+              [ngModel]="tx.paymentMethod"
+              (ngModelChange)="changeTransactionPayment(tx, $event)"
+              class="text-[11px] px-2 py-1 rounded-md font-bold border cursor-pointer focus:outline-none transition-colors"
+              [ngClass]="{
+                'bg-emerald-500/10 text-emerald-500 border-emerald-500/30': tx.paymentMethod === 'Cash',
+                'bg-violet-500/10 text-violet-500 border-violet-500/30': tx.paymentMethod === 'Card',
+                'bg-amber-500/10 text-amber-500 border-amber-500/30': tx.paymentMethod === 'Debit'
+              }">
+              <option value="Cash" class="bg-slate-900 text-emerald-400 font-bold">💵 Cash</option>
+              <option value="Card" class="bg-slate-900 text-violet-400 font-bold">💳 Card</option>
+              <option value="Debit" class="bg-slate-900 text-amber-400 font-bold">📒 Debit </option>
+            </select>
+          </td>
+          <td class="py-3 px-2 text-right font-black text-primary">{{ formatMoney(tx.grandTotal) }}</td>
+        </tr>
+      } @empty {
+        <tr><td colspan="5" class="text-center text-muted font-bold py-12">No receipts found.</td></tr>
+      }
+    </tbody>
+  </table>
+</div>
 
         <!-- Sticky Itemized Auditor -->
         <div class="flex-1 w-full bg-panel rounded-xl shadow-sm p-5 md:p-6 border border-dashed border-line min-h-[300px] lg:sticky lg:top-0 max-h-[calc(100vh-160px)] overflow-y-auto transition-colors">

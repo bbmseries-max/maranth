@@ -1,5 +1,6 @@
 import { Injectable, signal, inject, computed, effect } from '@angular/core';
-import { Product, BasketItem, Category, Supplier, TransactionRecord, POSModal } from './pos-data.models';
+import { Product, BasketItem, 
+  CreditTab,Category, Supplier, TransactionRecord, POSModal } from './pos-data.models';
 import { BarcodeService } from './barcode.service';
 import { AuthService, UserRole } from './auth.service';
 import { CatalogService } from './catalog.service';
@@ -41,6 +42,7 @@ export class SalesService {
   // Sales-owned state
   public transactions = signal<TransactionRecord[]>([]);
   public cashLogs = signal<any[]>([]);
+  public creditTabs = signal<CreditTab[]>([]);
 
   // Read-only signal aliases from AuthService & CatalogService (keeps all existing templates & components working untouched)
   public readonly registeredCashiers = this.authService.registeredCashiers;
@@ -80,6 +82,16 @@ public dismissNewProduct(productId: string): void {
   );
 }
 
+public openCreditTabs = computed(() =>
+  this.creditTabs()
+    .filter((t) => t.status === 'OPEN')
+    .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+);
+
+public openCreditTotal = computed(() =>
+  Math.round(this.openCreditTabs().reduce((sum, t) => sum + t.grandTotal, 0) * 100) / 100
+);
+
   /**
    * 🏆 Computed signal to guarantee transactions are ALWAYS sorted newest-first (descending timestamp)
    */
@@ -110,6 +122,7 @@ public dismissNewProduct(productId: string): void {
     console.log('[SalesService] Firebase Auth UID:', cred.user.uid);
     this.authService.bindFirestore(this.db);
     this.catalogService.bindFirestore(this.db);
+    this.setupCloudSync('creditTabs', this.creditTabs, 'maranth_credit_tabs');
     this.setupCloudSync('transactions', this.transactions, 'maranth_transactions');
     this.setupCloudSync('cashLogs', this.cashLogs, 'maranth_cashLogs');
   })
@@ -203,46 +216,62 @@ public dismissNewProduct(productId: string): void {
   }
 
   private setupCloudSync(collectionName: string, targetSignal: any, storageKey: string, fallbackData: any[] = []) {
-  // Hydrate immediately from localStorage so UI renders with zero wait
-  const cached = this.loadLocalData(storageKey, null);
-  if (cached && Array.isArray(cached) && cached.length > 0) {
-    targetSignal.set(cached);
+    // 1. Hydrate immediately from localStorage so UI renders with zero wait
+    const cached = this.loadLocalData(storageKey, null);
+    if (cached && Array.isArray(cached) && cached.length > 0) {
+      targetSignal.set(cached);
+    }
+
+    const colRef = collection(this.db, collectionName);
+    const q = collectionName === 'transactions'
+      ? query(colRef, orderBy('timestamp', 'desc'), limit(100))
+      : query(colRef, limit(200));
+
+    onSnapshot(
+      q,
+      (snapshot) => {
+        const currentLocal: any[] = Array.isArray(targetSignal()) ? targetSignal() : [];
+
+        if (snapshot.empty) {
+          const seed = currentLocal.length > 0 ? currentLocal : fallbackData;
+          if (seed.length > 0) {
+            seed.forEach((item: any) => {
+              const docId = String(item.id || item.username);
+              setDoc(doc(this.db, collectionName, docId), item).catch(() => {});
+            });
+          }
+          return;
+        }
+
+        const cloudDocs = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+        const cloudIds = new Set(cloudDocs.map((d: any) => String(d.id || d.username)));
+
+        // Preserve any local-only records that haven't reached Firestore yet and re-queue their upload
+        const unsyncedLocal = currentLocal.filter((item: any) => {
+          const id = String(item.id || item.username);
+          return id && !cloudIds.has(id);
+        });
+
+        unsyncedLocal.forEach((item: any) => {
+          const docId = String(item.id || item.username);
+          setDoc(doc(this.db, collectionName, docId), item).catch(() => {});
+        });
+
+        const merged = [...unsyncedLocal, ...cloudDocs];
+        if (collectionName === 'transactions') {
+          merged.sort((a: any, b: any) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
+        }
+
+        targetSignal.set(merged);
+        if (typeof localStorage !== 'undefined') {
+          localStorage.setItem(storageKey, JSON.stringify(merged));
+        }
+      },
+      (err) => {
+        console.warn(`[SalesService] Listener paused for ${collectionName} (using local cache):`, err?.message || err);
+      }
+    );
   }
-
-  const colRef = collection(this.db, collectionName);
-  const q = collectionName === 'transactions'
-    ? query(colRef, orderBy('timestamp', 'desc'), limit(100))
-    : query(colRef, limit(200));
-
-  onSnapshot(q, (snapshot) => {
-    if (snapshot.empty) {
-      if (cached && cached.length > 0) {
-        cached.forEach((item: any) => {
-          const docId = (item.id || item.username).toString();
-          setDoc(doc(this.db, collectionName, docId), item);
-        });
-        return;
-      }
-      if (fallbackData.length > 0) {
-        fallbackData.forEach((item: any) => {
-          const docId = (item.id || item.username).toString();
-          setDoc(doc(this.db, collectionName, docId), item);
-        });
-        return;
-      }
-    }
-
-    const data = snapshot.docs.map(d => d.data());
-    if (collectionName === 'transactions') {
-      data.sort((a: any, b: any) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-    }
-
-    targetSignal.set(data);
-    if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(storageKey, JSON.stringify(data));
-    }
-  });
-}
 
   // --- BASKET & VAT TOTALS ---
 
@@ -402,11 +431,41 @@ private getFislinkVatCode(product: any): 1 | 2 | 3 | 4 {
   return 3; // Default 24%
 }
 
-// 2. Replace `processPayment` with this async version:
 public async processPayment(method: 'Cash' | 'Card' | 'Debit'): Promise<void> {
   const currentBasket = this.basket();
   if (currentBasket.length === 0) return;
 
+  // 1. Intercept 'Debit' (Μπλοκάκι) -> prompt for customer name, deduct stock, and save an open CreditTab
+  if (method === 'Debit') {
+    this.activeModal.set({
+      type: 'prompt',
+      inputType: 'text',
+      title: '📒 Μπλοκάκι (Credit Tab)',
+      message: `Σύνολο: €${this.grandTotal().toFixed(2)}\nΕισάγετε όνομα πελάτη:`,
+      value: '',
+      onConfirm: async (customerVal: string) => {
+        const customerName = customerVal?.trim() || 'Πελάτης Μπλοκάκι';
+        const created = await this.createCreditTab(customerName);
+        if (created) {
+          this.activeModal.set({
+            type: 'success',
+            title: '📒 Αποθηκεύτηκε στο Μπλοκάκι',
+            message: `${created.customerName} — €${created.grandTotal.toFixed(2)}\n(Η αποθήκη ενημερώθηκε)`,
+            value: '',
+            onConfirm: () => {
+              this.closeModal();
+              this.triggerSearchFocus();
+            }
+          });
+        } else {
+          this.closeModal();
+        }
+      }
+    });
+    return;
+  }
+
+  // 2. Normal Cash & Card checkout flow continues below
   const activeCashier = this.currentCashier() || 'Admin';
   const mode = this.fiscalMode();
   const grandTotal = parseFloat(this.grandTotal().toFixed(2));
@@ -469,6 +528,13 @@ public async processPayment(method: 'Cash' | 'Card' | 'Debit'): Promise<void> {
       this.catalogService.adjustProductStock(productIdStr, change);
     }
   });
+
+  // Also update local transactions signal & localStorage immediately so /reports updates with 0 reads
+  const updatedTxList = [receipt, ...this.transactions()];
+  this.transactions.set(updatedTxList);
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem('maranth_transactions', JSON.stringify(updatedTxList));
+  }
 
   if (this.db) setDoc(doc(this.db, 'transactions', receipt.id), receipt);
 
@@ -665,4 +731,317 @@ public updateBasketLine(
     this.activeModal.set(null);
     setTimeout(() => this.activeModal.set(null), 10);
   }
+
+  public async createCreditTab(
+  customerName: string,
+  items: BasketItem[] = this.basket(),
+  totals = {
+    subtotal: parseFloat(this.netSubtotal().toFixed(2)),
+    taxAmount: parseFloat(this.taxAmount().toFixed(2)),
+    grandTotal: parseFloat(this.grandTotal().toFixed(2))
+  },
+  cashierName: string = this.currentCashier() || 'Admin'
+): Promise<CreditTab | null> {
+  if (!items || items.length === 0) return null;
+
+  const cleanName = customerName.trim() || 'Πελάτης Μπλοκάκι';
+  const newTab: CreditTab = {
+    id: 'TAB-' + Math.random().toString(36).substring(2, 11).toUpperCase(),
+    customerName: cleanName,
+    items: structuredClone(items),
+    subtotal: totals.subtotal,
+    taxAmount: totals.taxAmount,
+    grandTotal: totals.grandTotal,
+    status: 'OPEN',
+    createdAt: new Date().toISOString(),
+    createdBy: cashierName
+  };
+
+  // 1. Deduct physical stock once using CatalogService (same logic as processPayment)
+  newTab.items.forEach((item) => {
+    const productIdStr = String(item.product.id);
+    if (!productIdStr.startsWith('MISC-') && !item.product.excludeFromInventoryCount) {
+      const change = item.isRefund ? item.quantity : -item.quantity;
+      this.catalogService.adjustProductStock(productIdStr, change);
+    }
+  });
+
+  // 2. Update local signal & localStorage immediately (0 Firestore reads)
+  const updatedTabs = [newTab, ...this.creditTabs()];
+  this.creditTabs.set(updatedTabs);
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem('maranth_credit_tabs', JSON.stringify(updatedTabs));
+  }
+
+  // 3. Save to Firestore (1 write)
+  if (this.db) {
+    await setDoc(doc(this.db, 'creditTabs', newTab.id), newTab);
+  }
+
+  this.clearBasket();
+  this.isRefundMode.set(false);
+  return newTab;
+}
+
+public async settleCreditTab(
+    tabId: string,
+    paymentMethod: 'Cash' | 'Card',
+    cashierName: string = this.currentCashier() || 'Admin'
+  ): Promise<TransactionRecord | null> {
+    const tab = this.creditTabs().find((t) => t.id === tabId);
+    if (!tab || tab.status === 'PAID') return null;
+
+    // 1. Issue eXS II fiscal receipt first if FISCAL_EXS2 is active
+    const fiscalRes = await this.issueFiscalReceiptIfEnabled(
+      tab.items,
+      tab.grandTotal,
+      paymentMethod
+    );
+
+    if (!fiscalRes.ok) {
+      this.activeModal.set({
+        type: 'warning',
+        title: '⚠️ Σφάλμα Σύνδεσης eXS II',
+        message: `Η απόδειξη εξόφλησης ΔΕΝ εκδόθηκε:\n${fiscalRes.error}\n\nΤο υπόλοιπο παρέμεινε ανοιχτό στο Μπλοκάκι.`,
+        value: '',
+        onConfirm: () => {
+          this.closeModal();
+          this.triggerSearchFocus();
+        }
+      });
+      return null;
+    }
+
+    const now = new Date().toISOString();
+    const txId = 'TX-' + Math.random().toString(36).substring(2, 11).toUpperCase();
+
+    // 2. Build a standard Cash/Card TransactionRecord using the saved item snapshot
+    const settledTx: TransactionRecord & { fiscalMode?: string; fiscalSignature?: string } = {
+      id: txId,
+      timestamp: now,
+      cashier: cashierName,
+      cashierId: cashierName,
+      paymentMethod,
+      items: tab.items,
+      subtotal: tab.subtotal,
+      taxAmount: tab.taxAmount,
+      grandTotal: tab.grandTotal,
+      fiscalMode: this.fiscalMode(),
+      ...(fiscalRes.signature ? { fiscalSignature: fiscalRes.signature } : {})
+    };
+
+    // 3. Mark the tab as PAID
+    const updatedTab: CreditTab = {
+      ...tab,
+      status: 'PAID',
+      paidAt: now,
+      settledMethod: paymentMethod,
+      settledTransactionId: txId
+    };
+
+    // 4. Update transactions + creditTabs signals & localStorage (0 Firestore reads)
+    const updatedTxList = [settledTx, ...this.transactions()];
+    this.transactions.set(updatedTxList);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('maranth_transactions', JSON.stringify(updatedTxList));
+    }
+
+    const updatedTabs = this.creditTabs().map((t) => (t.id === tabId ? updatedTab : t));
+    this.creditTabs.set(updatedTabs);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('maranth_credit_tabs', JSON.stringify(updatedTabs));
+    }
+
+    // 5. Persist both documents to Firestore (2 writes, 0 reads)
+    if (this.db) {
+      await Promise.all([
+        setDoc(doc(this.db, 'transactions', settledTx.id), settledTx),
+        setDoc(doc(this.db, 'creditTabs', updatedTab.id), updatedTab, { merge: true })
+      ]);
+    }
+
+    return settledTx;
+  }
+
+  public async settleCustomerTabs(
+    tabIds: string[],
+    paymentMethod: 'Cash' | 'Card',
+    cashierName: string = this.currentCashier() || 'Admin'
+  ): Promise<number> {
+    const openTargets = this.creditTabs().filter(
+      (t) => tabIds.includes(t.id) && t.status === 'OPEN'
+    );
+    if (openTargets.length === 0) return 0;
+
+    // Single tab -> settle directly
+    if (openTargets.length === 1) {
+      const res = await this.settleCreditTab(openTargets[0].id, paymentMethod, cashierName);
+      return res ? 1 : 0;
+    }
+
+    // Multiple tabs for the same customer -> combine into ONE fiscal receipt & ONE transaction
+    const combinedItems = openTargets.flatMap((t) => t.items);
+    const combinedSubtotal = Math.round(openTargets.reduce((s, t) => s + t.subtotal, 0) * 100) / 100;
+    const combinedTax = Math.round(openTargets.reduce((s, t) => s + t.taxAmount, 0) * 100) / 100;
+    const combinedGrandTotal = Math.round(openTargets.reduce((s, t) => s + t.grandTotal, 0) * 100) / 100;
+
+    const fiscalRes = await this.issueFiscalReceiptIfEnabled(
+      combinedItems,
+      combinedGrandTotal,
+      paymentMethod
+    );
+
+    if (!fiscalRes.ok) {
+      this.activeModal.set({
+        type: 'warning',
+        title: '⚠️ Σφάλμα Σύνδεσης eXS II',
+        message: `Η απόδειξη εξόφλησης ΔΕΝ εκδόθηκε:\n${fiscalRes.error}\n\nΤα υπόλοιπα παρέμειναν ανοιχτά στο Μπλοκάκι.`,
+        value: '',
+        onConfirm: () => {
+          this.closeModal();
+          this.triggerSearchFocus();
+        }
+      });
+      return 0;
+    }
+
+    const now = new Date().toISOString();
+    const txId = 'TX-' + Math.random().toString(36).substring(2, 11).toUpperCase();
+
+    const settledTx: TransactionRecord & { fiscalMode?: string; fiscalSignature?: string } = {
+      id: txId,
+      timestamp: now,
+      cashier: cashierName,
+      cashierId: cashierName,
+      paymentMethod,
+      items: combinedItems,
+      subtotal: combinedSubtotal,
+      taxAmount: combinedTax,
+      grandTotal: combinedGrandTotal,
+      fiscalMode: this.fiscalMode(),
+      ...(fiscalRes.signature ? { fiscalSignature: fiscalRes.signature } : {})
+    };
+
+    const settledIdSet = new Set(openTargets.map((t) => t.id));
+    const updatedTabs = this.creditTabs().map((t) =>
+      settledIdSet.has(t.id)
+        ? {
+            ...t,
+            status: 'PAID' as const,
+            paidAt: now,
+            settledMethod: paymentMethod,
+            settledTransactionId: txId
+          }
+        : t
+    );
+
+    const updatedTxList = [settledTx, ...this.transactions()];
+    this.transactions.set(updatedTxList);
+    this.creditTabs.set(updatedTabs);
+
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('maranth_transactions', JSON.stringify(updatedTxList));
+      localStorage.setItem('maranth_credit_tabs', JSON.stringify(updatedTabs));
+    }
+
+    if (this.db) {
+      await Promise.all([
+        setDoc(doc(this.db, 'transactions', settledTx.id), settledTx),
+        ...updatedTabs
+          .filter((t) => settledIdSet.has(t.id))
+          .map((t) => setDoc(doc(this.db, 'creditTabs', t.id), t, { merge: true }))
+      ]);
+    }
+
+    return openTargets.length;
+  }
+
+private async issueFiscalReceiptIfEnabled(
+    items: BasketItem[],
+    grandTotal: number,
+    method: 'Cash' | 'Card'
+  ): Promise<{ ok: boolean; signature?: string; error?: string }> {
+    if (this.fiscalMode() !== 'FISCAL_EXS2') {
+      return { ok: true };
+    }
+
+    try {
+      const res = await fetch('http://127.0.0.1:18080/fhm/issue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          paymentMethod: method === 'Cash' ? 'CASH' : 'CARD',
+          totalAmount: grandTotal,
+          items: items.map((item) => ({
+            name: item.product.name,
+            quantity: item.isRefund ? -item.quantity : item.quantity,
+            price: item.product.price,
+            vatRate: this.getFislinkVatCode(item.product)
+          }))
+        })
+      });
+      const data = await res.json();
+      if (!data.success) {
+        return { ok: false, error: data.errorMessage || 'eXS II rejected receipt' };
+      }
+      return { ok: true, signature: data.signature };
+    } catch (err: any) {
+      return { ok: false, error: err?.message || String(err) };
+    }
+  }
+
+    public groupedOpenCreditTabs = computed(() => {
+    const groups = new Map<
+      string,
+      {
+        customerName: string;
+        tabIds: string[];
+        items: BasketItem[];
+        totalItemsCount: number;
+        grandTotal: number;
+        latestCreatedAt: string;
+      }
+    >();
+
+    for (const tab of this.openCreditTabs()) {
+      const display = tab.customerName.trim() || 'Πελάτης Μπλοκάκι';
+      const key = display.toLowerCase();
+
+      if (!groups.has(key)) {
+        groups.set(key, {
+          customerName: display,
+          tabIds: [tab.id],
+          items: structuredClone(tab.items),
+          totalItemsCount: tab.items.length,
+          grandTotal: tab.grandTotal,
+          latestCreatedAt: tab.createdAt
+        });
+      } else {
+        const g = groups.get(key)!;
+        g.tabIds.push(tab.id);
+        g.totalItemsCount += tab.items.length;
+        g.grandTotal = Math.round((g.grandTotal + tab.grandTotal) * 100) / 100;
+        if (new Date(tab.createdAt).getTime() > new Date(g.latestCreatedAt).getTime()) {
+          g.latestCreatedAt = tab.createdAt;
+        }
+
+        // Merge same products in the preview list
+        for (const item of tab.items) {
+          const existing = g.items.find(
+            (i) => String(i.product.id) === String(item.product.id) && !!i.isRefund === !!item.isRefund
+          );
+          if (existing) {
+            existing.quantity = parseFloat((existing.quantity + item.quantity).toFixed(3));
+          } else {
+            g.items.push(structuredClone(item));
+          }
+        }
+      }
+    }
+
+    return Array.from(groups.values()).sort(
+      (a, b) => new Date(b.latestCreatedAt).getTime() - new Date(a.latestCreatedAt).getTime()
+    );
+  });
+
 }

@@ -10,11 +10,15 @@
       <div class="p-6 text-primary whitespace-pre-line bg-panel">
         <p class="mt-0 mb-2 font-medium">{{ modal.message }}</p>
         @if (modal.type === 'prompt') {
-          <input #weightInput [type]="modal.title?.includes('Date') || modal.title?.includes('Data') ? 'date' : 'number'" 
-                 class="w-full mt-3 px-4 py-3 border border-slate-300 rounded-xl text-lg font-bold focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-primary bg-base" 
-                 [value]="modal.value" (input)="modal.value = weightInput.value" (keyup.enter)="modal.onConfirm(modal.value)" 
-                 [attr.step]="modal.title?.includes('Date') ? null : '0.001'" autofocus />
-        }
+  <input #weightInput
+         [type]="modal.inputType || (modal.title?.includes('Date') || modal.title?.includes('Data') ? 'date' : (modal.title?.includes('Μπλοκάκι') || modal.title?.includes('Reason') || modal.title?.includes('Πελάτη') ? 'text' : 'number'))"
+         class="w-full mt-3 px-4 py-3 border border-slate-300 rounded-xl text-lg font-bold focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-primary bg-base"
+         [value]="modal.value"
+         (input)="modal.value = weightInput.value"
+         (keyup.enter)="modal.onConfirm(modal.value)"
+         [attr.step]="(modal.inputType || (modal.title?.includes('Date') || modal.title?.includes('Data') ? 'date' : (modal.title?.includes('Μπλοκάκι') || modal.title?.includes('Reason') || modal.title?.includes('Πελάτη') ? 'text' : 'number'))) === 'number' ? '0.001' : null"
+         autofocus />
+}
       </div>
       <div class="p-4 border-t border-slate-200 bg-base flex justify-end gap-3">
         @if (modal.type === 'prompt') {
@@ -292,29 +296,77 @@
           }
         </div>
       </details>
+      
+      <!-- Inside 280px Left Sidebar: Expandable Grouped DEBIT Cards -->
+<div class="hidden md:flex md:flex-col flex-1 mx-3 mt-2 mb-0 mobile-hide bg-panel rounded-t-xl rounded-b-none px-3 pt-2.5 pb-2.5 shadow-sm border border-b-0 border-line overflow-hidden">
+  <div class="flex justify-between items-center mb-2 flex-shrink-0">
+    <span class="text-xs font-black text-primary uppercase tracking-wider">📝 DEBIT</span>
+    @if (salesService.groupedOpenCreditTabs().length > 0) {
+      <span class="px-2 py-0.5 rounded bg-amber-500/20 text-blue-900 font-mono text-xs font-black">
+        {{ salesService.groupedOpenCreditTabs().length }} • €{{ salesService.openCreditTotal().toFixed(2) }}
+      </span>
+    }
+  </div>
 
-      <div class="hidden md:flex md:flex-col flex-1 m-3 mobile-hide bg-panel rounded-xl p-4 shadow-sm border border-line transition-colors">
-        <div class="flex justify-between items-center mb-2 flex-shrink-0">
-          <div class="flex items-center gap-2">
-            <span class="text-xs font-black text-primary uppercase tracking-wider">📝 Σημειώσεις</span>
-            <span class="text-[10px] bg-emerald-500/10 text-emerald-600 font-bold px-2 py-0.5 rounded-full border border-emerald-500/20">Auto-saved</span>
-          </div>
+  @if (salesService.groupedOpenCreditTabs().length > 0) {
+    <div class="grid grid-cols-1 gap-2 overflow-y-auto flex-1 pr-0.5 content-start">
+      @for (group of salesService.groupedOpenCreditTabs(); track group.customerName) {
+        <div class="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 flex flex-col gap-1.5">
+          <!-- Clickable Header Row to Toggle Item Breakdown -->
+          <button
+            type="button"
+            (click)="toggleDebitExpand(group.customerName)"
+            class="w-full flex items-center justify-between gap-2 text-left focus:outline-none group/debit">
+            <div class="flex items-center gap-1 min-w-0">
+              <span class="text-[10px] text-amber-600 transition-transform duration-200"
+                    [class.rotate-90]="expandedDebitCustomer() === group.customerName.toLowerCase()">
+                ▶
+              </span>
+              <span class="text-xs font-black text-primary group-hover/debit:text-blue-600 truncate">
+                {{ group.customerName }}
+              </span>
+            </div>
+            <span class="text-base font-mono font-black text-blue-900 shrink-0">
+              €{{ group.grandTotal.toFixed(2) }}
+            </span>
+          </button>
 
-          <div class="flex items-center gap-2">
-            <button (click)="clearDailyNote()" class="text-xs font-bold text-red-500/70 hover:text-red-500 transition-colors" title="Καθαρισμός">
-              Clear
+          <!-- Collapsible Itemized Product List -->
+          @if (expandedDebitCustomer() === group.customerName.toLowerCase()) {
+            <div class="px-2 py-1.5 rounded bg-panel/90 border border-amber-500/20 flex flex-col gap-1 max-h-28 overflow-y-auto">
+              @for (item of group.items; track $index) {
+                <div class="flex items-center justify-between gap-1.5 text-[11px] leading-tight">
+                  <span class="text-primary font-semibold truncate">
+                    <strong class="font-mono text-amber-700">{{ item.quantity }}×</strong> {{ item.product.name }}
+                  </span>
+                  <span class="font-mono font-bold text-muted shrink-0">
+                    €{{ (item.product.price * item.quantity).toFixed(2) }}
+                  </span>
+                </div>
+              }
+            </div>
+          }
+
+          <!-- Cash / Card Settlement Buttons -->
+          <div class="grid grid-cols-2 gap-1.5">
+            <button type="button" (click)="settleCreditTabFromBar(group.tabIds, group.customerName, 'Cash')"
+                    class="py-1 rounded text-[11px] font-black bg-emerald-500/15 text-emerald-600 border border-emerald-500/30 hover:bg-emerald-500/25 active:scale-95 transition-all">
+              💵 Cash
             </button>
-            <button (click)="printDailyNote()" class="bg-sky-500 text-white hover:bg-sky-600 px-2.5 py-1 rounded-lg text-xs font-bold flex items-center gap-1 shadow-sm active:scale-95 transition-all">
-              PDF
+            <button type="button" (click)="settleCreditTabFromBar(group.tabIds, group.customerName, 'Card')"
+                    class="py-1 rounded text-[11px] font-black bg-violet-500/15 text-violet-600 border border-violet-500/30 hover:bg-violet-500/25 active:scale-95 transition-all">
+              💳 Card
             </button>
           </div>
         </div>
-
-        <textarea [ngModel]="dailyNote()" (ngModelChange)="dailyNote.set($event)"
-                  placeholder="Σημειώσεις βάρδιας..."
-                  class="w-full flex-1 bg-base border border-line rounded-lg p-2.5 text-xs text-primary focus:outline-none focus:border-blue-500 resize-none font-medium placeholder:text-muted min-h-[120px]">
-        </textarea>
-      </div>
+      }
+    </div>
+  } @else {
+    <div class="flex-1 flex items-center justify-center text-[11px] font-bold text-muted text-center">
+      Δεν υπάρχουν ανοιχτά υπόλοιπα
+    </div>
+  }
+</div>
 
       <!-- 5. BOTTOM ANCHOR (Live Dashboard Widget) -->
 <div class="mt-auto p-3 sticky bottom-0 bg-slate-900 border-t border-slate-800 z-20 flex-shrink-0">
