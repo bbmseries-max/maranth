@@ -148,7 +148,7 @@
 
 <div class="h-screen flex flex-col bg-hover font-sans">
   
-  <!-- 1. THE SKY HEADER -->
+ <!-- 1. THE SKY HEADER -->
   <header class="flex items-center justify-between px-4 h-14 bg-gradient-to-r from-blue-700 to-blue-500 text-white shadow-md flex-shrink-0 z-20">
     <div class="flex items-center gap-3">
       <div class="font-black text-xl tracking-tight">🍊 MARANTH</div>
@@ -164,7 +164,82 @@
                 class="px-2 py-1 rounded-md text-sm transition-all focus:outline-none" title="Dark Mode">🌙</button>
       </div>
     </div>
+
     <div class="flex items-center gap-3">
+      <!-- LIVE FHM BRIDGE STATUS PILL & ENDPOINT SELECTOR -->
+      @if (salesService.fiscalMode() === 'FISCAL_EXS2') {
+        <div class="relative">
+          <button
+            type="button"
+            (click)="showBridgeMenu.set(!showBridgeMenu())"
+            [title]="'FHM Bridge: ' + fhmBridge.bridgeUrl()"
+            class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-xs font-black border transition-all"
+            [ngClass]="{
+              'bg-emerald-500/20 border-emerald-300/50 text-white': fhmBridge.status() === 'online',
+              'bg-red-600 border-red-200 text-white animate-pulse shadow-md': fhmBridge.status() === 'offline',
+              'bg-amber-500/25 border-amber-300/50 text-white': fhmBridge.status() === 'checking'
+            }">
+            <span class="h-2.5 w-2.5 rounded-full"
+                  [ngClass]="{
+                    'bg-emerald-400 shadow-[0_0_6px_#34d399]': fhmBridge.status() === 'online',
+                    'bg-white': fhmBridge.status() === 'offline',
+                    'bg-amber-300 animate-ping': fhmBridge.status() === 'checking'
+                  }"></span>
+            <span>FHM</span>
+            <span class="hidden sm:inline font-mono text-[10px] opacity-85">
+              {{ fhmBridge.status() === 'online' ? 'OK' : (fhmBridge.status() === 'offline' ? 'OFFLINE' : '...') }}
+            </span>
+          </button>
+
+          @if (showBridgeMenu()) {
+            <div class="absolute right-0 mt-2 w-72 bg-panel text-primary rounded-xl shadow-2xl border border-line p-3 z-50 flex flex-col gap-2">
+              <div class="flex items-center justify-between border-b border-line pb-1.5">
+                <span class="text-xs font-black uppercase">🔌 FHM Bridge Endpoint</span>
+                <button type="button"
+                        (click)="fhmBridge.checkHealth()"
+                        class="text-[11px] font-bold text-blue-600 hover:underline">
+                  ↻ Retry
+                </button>
+              </div>
+
+              <div class="text-[11px] font-mono text-muted truncate">
+                Active: {{ fhmBridge.bridgeUrl() }}
+              </div>
+
+              <div class="flex flex-col gap-1">
+                @for (preset of fhmBridge.presets; track preset.url) {
+                  <button
+                    type="button"
+                    (click)="fhmBridge.setBridgeUrl(preset.url); showBridgeMenu.set(false)"
+                    class="text-left px-2.5 py-1.5 rounded-lg text-xs font-bold hover:bg-hover flex items-center justify-between"
+                    [class.bg-blue-50]="fhmBridge.bridgeUrl() === preset.url"
+                    [class.text-blue-700]="fhmBridge.bridgeUrl() === preset.url">
+                    <span>{{ preset.label }}</span>
+                    @if (fhmBridge.bridgeUrl() === preset.url) { <span>✓</span> }
+                  </button>
+                }
+              </div>
+
+              <div class="pt-1.5 border-t border-line flex gap-1.5">
+                <input
+                  type="text"
+                  [ngModel]="customBridgeInput()"
+                  (ngModelChange)="customBridgeInput.set($event)"
+                  (keyup.enter)="applyCustomBridgeUrl()"
+                  placeholder="http://192.168.1.X:18080"
+                  class="flex-1 px-2 py-1 text-xs font-mono rounded-lg border border-line bg-base text-primary" />
+                <button
+                  type="button"
+                  (click)="applyCustomBridgeUrl()"
+                  class="px-2.5 py-1 rounded-lg text-xs font-black bg-blue-600 text-white hover:bg-blue-700">
+                  Save
+                </button>
+              </div>
+            </div>
+          }
+        </div>
+      }
+
       <div class="hidden md:block bg-blue-800/40 px-3 py-1.5 rounded-lg text-sm font-semibold">
         👤 {{ salesService.currentCashier() || 'Unknown' }} | {{ salesService.currentRole() || 'CASHIER' }}
       </div>

@@ -20,6 +20,7 @@ import {
   limit
 } from 'firebase/firestore';
 import { getAuth, signInAnonymously } from 'firebase/auth';
+import { FhmBridgeService } from './fhm-bridge.service';
 
 const firebaseConfig = {
   apiKey: "AIzaSyDVlkxyVZIPEgXSukJxPEWK3WLnjoujsjU",
@@ -38,6 +39,7 @@ export class SalesService {
   public barcodeService = inject(BarcodeService);
   public authService = inject(AuthService);
   public catalogService = inject(CatalogService);
+  private fhmBridge = inject(FhmBridgeService);
 
   // Sales-owned state
   public transactions = signal<TransactionRecord[]>([]);
@@ -965,29 +967,16 @@ private async issueFiscalReceiptIfEnabled(
       return { ok: true };
     }
 
-    try {
-      const res = await fetch('http://127.0.0.1:18080/fhm/issue', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          paymentMethod: method === 'Cash' ? 'CASH' : 'CARD',
-          totalAmount: grandTotal,
-          items: items.map((item) => ({
-            name: item.product.name,
-            quantity: item.isRefund ? -item.quantity : item.quantity,
-            price: item.product.price,
-            vatRate: this.getFislinkVatCode(item.product)
-          }))
-        })
-      });
-      const data = await res.json();
-      if (!data.success) {
-        return { ok: false, error: data.errorMessage || 'eXS II rejected receipt' };
-      }
-      return { ok: true, signature: data.signature };
-    } catch (err: any) {
-      return { ok: false, error: err?.message || String(err) };
-    }
+    return this.fhmBridge.issueReceipt({
+      paymentMethod: method === 'Cash' ? 'CASH' : 'CARD',
+      totalAmount: grandTotal,
+      items: items.map((item) => ({
+        name: item.product.name,
+        quantity: item.isRefund ? -item.quantity : item.quantity,
+        price: item.product.price,
+        vatRate: this.getFislinkVatCode(item.product)
+      }))
+    });
   }
 
     public groupedOpenCreditTabs = computed(() => {

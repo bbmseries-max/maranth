@@ -1,10 +1,13 @@
-import { Component, AfterViewInit, inject, signal, computed, effect, ViewChild, ElementRef } from '@angular/core';
+import { Component, AfterViewInit, inject,
+   signal,
+    computed, effect, ViewChild, ElementRef } from '@angular/core';
 import { CommonModule, DatePipe, SlicePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { BarcodeService } from '../../shared/services/barcode.service';
 import { SalesService } from '../../shared/services/sales';
 import { Product } from '../../shared/services/pos-data.models';
+import { FhmBridgeService } from '@shared/services/fhm-bridge.service';
 import { ShoppingBasketComponent } from './components/shopping-basket/shopping-basket';
 import { ThemeService } from '../../shared/services/theme.service';
 import { PosSearchFocusDirective } from '../../shared/directives/pos-search-focus.directive';
@@ -45,6 +48,11 @@ export class PosComponent implements AfterViewInit {
   public isMobileBasketOpen = signal<boolean>(false);
   private scanTimer: any = null;
 
+  // Bridge connection
+  public fhmBridge = inject(FhmBridgeService);
+  public showBridgeMenu = signal(false);
+  public customBridgeInput = signal('');
+
   // Quick edit product modal state
   public editingProduct = signal<Product | null>(null);
   public editForm: Partial<Product> = {};
@@ -75,6 +83,21 @@ public isAnyLocalModalOpen = computed(() => {
     !!this.basketComponent?.editingLine()
   );
 });
+  
+ngOnInit(): void {
+    this.fhmBridge.startHealthMonitor(() => this.salesService.fiscalMode() === 'FISCAL_EXS2');
+  }
+
+  ngOnDestroy(): void {
+    this.fhmBridge.stopHealthMonitor();
+  }
+
+  public applyCustomBridgeUrl(): void {
+    if (!this.customBridgeInput().trim()) return;
+    this.fhmBridge.setBridgeUrl(this.customBridgeInput());
+    this.customBridgeInput.set('');
+    this.showBridgeMenu.set(false);
+  }
 
   public async openQuickCreate(barcode = '', expireDate?: string): Promise<void> {
     const cleanBarcode = barcode.trim();
