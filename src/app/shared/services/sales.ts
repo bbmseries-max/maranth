@@ -224,7 +224,7 @@ public openCreditTotal = computed(() =>
   reason: string;
   timestamp: string;
 }): Promise<void> {
-  const updated = [...this.cashLogs(), entry];
+  const updated = [entry, ...this.cashLogs()].slice(0, 50);
   this.cashLogs.set(updated);
 
   if (typeof localStorage !== 'undefined') {
@@ -250,7 +250,9 @@ public openCreditTotal = computed(() =>
     const colRef = collection(this.db, collectionName);
     const q = collectionName === 'transactions'
       ? query(colRef, orderBy('timestamp', 'desc'), limit(100))
-      : query(colRef, limit(200));
+      : collectionName === 'cashLogs'
+        ? query(colRef, orderBy('timestamp', 'desc'), limit(50))
+        : query(colRef, limit(200));
 
     onSnapshot(
       q,
@@ -283,7 +285,7 @@ public openCreditTotal = computed(() =>
         });
 
         const merged = [...unsyncedLocal, ...cloudDocs];
-        if (collectionName === 'transactions') {
+        if (collectionName === 'transactions' || collectionName === 'cashLogs') {
           merged.sort((a: any, b: any) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
         }
 
