@@ -217,6 +217,29 @@ public openCreditTotal = computed(() =>
     return saved ? JSON.parse(saved) : fallback;
   }
 
+  public async recordCashLog(entry: {
+  id: string;
+  type: 'IN' | 'OUT';
+  amount: number;
+  reason: string;
+  timestamp: string;
+}): Promise<void> {
+  const updated = [...this.cashLogs(), entry];
+  this.cashLogs.set(updated);
+
+  if (typeof localStorage !== 'undefined') {
+    localStorage.setItem('maranth_cashLogs', JSON.stringify(updated));
+  }
+
+  if (this.db) {
+    try {
+      await setDoc(doc(this.db, 'cashLogs', entry.id), entry);
+    } catch (err: any) {
+      console.error('[SalesService] Failed to save cashLog to Firestore:', err?.code, err?.message);
+    }
+  }
+}
+
   private setupCloudSync(collectionName: string, targetSignal: any, storageKey: string, fallbackData: any[] = []) {
     // 1. Hydrate immediately from localStorage so UI renders with zero wait
     const cached = this.loadLocalData(storageKey, null);

@@ -18,8 +18,7 @@ export class ReportsComponent {
 
   // --- STATE ---
   public activeTab = signal<'zreport' | 'analytics' | 'dashboard'>('zreport');
-  public selectedDate = signal<string>(new Date().toISOString().split('T')[0]);
-  public isShiftModalOpen = signal<boolean>(false);
+  public selectedDate = signal<string>(this.toLocalDateStr(new Date()));  public isShiftModalOpen = signal<boolean>(false);
   public selectedTxnId = signal<string | null>(null);
   public showOnlySpoiled = signal<boolean>(false);
   private route = inject(ActivatedRoute);
@@ -469,9 +468,9 @@ public actualCollectedRevenue = computed(() => {
 
   public addManualCash() {
     this.salesService.activeModal.set({
-      type: 'prompt', 
-      title: '💵 Add Cash (Step 1 of 2)', 
-      message: 'Enter amount of cash added to drawer (€):', 
+      type: 'prompt',
+      title: '💵 Add Cash (Step 1 of 2)',
+      message: 'Enter amount of cash added to drawer (€):',
       value: '',
       onConfirm: (amountVal) => {
         const amt = parseFloat(amountVal);
@@ -482,19 +481,16 @@ public actualCollectedRevenue = computed(() => {
               title: '📝 Reason for Cash In (Step 2 of 2)',
               message: `Enter reason / excuse for adding €${amt.toFixed(2)}:`,
               value: 'Manual Top-up',
-              onConfirm: (reasonVal) => {
-                const log = { 
-                  id: 'CASH-' + Date.now(), 
-                  type: 'IN', 
-                  amount: amt, 
-                  reason: reasonVal?.trim() || 'Manual Top-up', 
-                  timestamp: new Date().toISOString() 
+              onConfirm: async (reasonVal) => {
+                const log = {
+                  id: 'CASH-' + Date.now(),
+                  type: 'IN' as const,
+                  amount: amt,
+                  reason: reasonVal?.trim() || 'Manual Top-up',
+                  timestamp: new Date().toISOString()
                 };
-                
-                this.salesService.cashLogs.update(logs => [...logs, log]);
-                if (this.salesService.db) {
-                  setDoc(doc(this.salesService.db, 'cashLogs', log.id), log);
-                }
+
+                await this.salesService.recordCashLog(log);
                 this.salesService.closeModal();
               }
             });
@@ -508,9 +504,9 @@ public actualCollectedRevenue = computed(() => {
 
   public removeManualCash() {
     this.salesService.activeModal.set({
-      type: 'prompt', 
-      title: '📤 Cash Payout (Step 1 of 2)', 
-      message: 'Enter payout amount removed from drawer (€):', 
+      type: 'prompt',
+      title: '📤 Cash Payout (Step 1 of 2)',
+      message: 'Enter payout amount removed from drawer (€):',
       value: '',
       onConfirm: (amountVal) => {
         const amt = parseFloat(amountVal);
@@ -521,19 +517,16 @@ public actualCollectedRevenue = computed(() => {
               title: '📝 Reason for Payout (Step 2 of 2)',
               message: `Enter reason / excuse for removing €${amt.toFixed(2)}:`,
               value: 'Supplier Payout',
-              onConfirm: (reasonVal) => {
-                const log = { 
-                  id: 'CASH-' + Date.now(), 
-                  type: 'OUT', 
-                  amount: amt, 
-                  reason: reasonVal?.trim() || 'Supplier Payout', 
-                  timestamp: new Date().toISOString() 
+              onConfirm: async (reasonVal) => {
+                const log = {
+                  id: 'CASH-' + Date.now(),
+                  type: 'OUT' as const,
+                  amount: amt,
+                  reason: reasonVal?.trim() || 'Supplier Payout',
+                  timestamp: new Date().toISOString()
                 };
-                
-                this.salesService.cashLogs.update(logs => [...logs, log]);
-                if (this.salesService.db) {
-                  setDoc(doc(this.salesService.db, 'cashLogs', log.id), log);
-                }
+
+                await this.salesService.recordCashLog(log);
                 this.salesService.closeModal();
               }
             });
@@ -545,67 +538,60 @@ public actualCollectedRevenue = computed(() => {
     });
   }
 
-  public onCloseShiftSubmit(event: Event) {
+  public async onCloseShiftSubmit(event: Event) {
     event.preventDefault();
     const form = event.target as HTMLFormElement;
     const amountInput = form.querySelector('#drawerAmount') as HTMLInputElement;
-    
+
     const targetFloat = parseFloat(amountInput?.value || '0');
     const currentCash = this.liveCashInDrawer();
-
     const difference = Math.round((targetFloat - currentCash) * 100) / 100;
 
     if (difference !== 0) {
+      const logType: 'IN' | 'OUT' = difference > 0 ? 'IN' : 'OUT';
       const resetLog = {
         id: 'CASH-' + Date.now(),
-        type: difference > 0 ? 'IN' : 'OUT',
+        type: logType,
         amount: Math.abs(difference),
         reason: '🔒 Shift Close & Cash Reset',
         timestamp: new Date().toISOString()
       };
 
-      this.salesService.cashLogs.update(logs => [...logs, resetLog]);
-
-      if (this.salesService.db) {
-        setDoc(doc(this.salesService.db, 'cashLogs', resetLog.id), resetLog);
-      }
+      await this.salesService.recordCashLog(resetLog);
     }
 
     this.isShiftModalOpen.set(false);
-    
+
     this.salesService.activeModal.set({
-      type: 'success', 
-      title: '🔒 Shift Closed', 
-      message: `Shift closed!\n\nDrawer reset from €${currentCash.toFixed(2)} to €${targetFloat.toFixed(2)}.`, 
+      type: 'success',
+      title: '🔒 Shift Closed',
+      message: `Shift closed!\n\nDrawer reset from €${currentCash.toFixed(2)} to €${targetFloat.toFixed(2)}.`,
       value: '',
       onConfirm: () => this.salesService.closeModal()
     });
   }
 
-  public resetDrawerToZero() {
+  public async resetDrawerToZero() {
     const currentCash = this.liveCashInDrawer();
     if (currentCash !== 0) {
+      const logType: 'IN' | 'OUT' = currentCash > 0 ? 'OUT' : 'IN';
       const resetLog = {
         id: 'CASH-' + Date.now(),
-        type: currentCash > 0 ? 'OUT' : 'IN',
+        type: logType,
         amount: Math.abs(currentCash),
         reason: '🔒 Shift Close & Cash Reset',
         timestamp: new Date().toISOString()
       };
 
-      this.salesService.cashLogs.update(logs => [...logs, resetLog]);
-
-      if (this.salesService.db) {
-        setDoc(doc(this.salesService.db, 'cashLogs', resetLog.id), resetLog);
-      }
+      await this.salesService.recordCashLog(resetLog);
     }
 
     this.isShiftModalOpen.set(false);
-    
+
     this.salesService.activeModal.set({
-      type: 'success', 
-      title: '🔒 Shift Closed', 
-      message: `Shift closed!\n\nDrawer reset from €${currentCash.toFixed(2)} to €0.00.`, 
+      type: 'success',
+      title: '🔒 Shift Closed',
+      message: `Shift closed!\n\nDrawer reset from €${currentCash.toFixed(2)} to €0.00.`,
       value: '',
       onConfirm: () => this.salesService.closeModal()
     });
