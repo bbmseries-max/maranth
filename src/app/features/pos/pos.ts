@@ -3,6 +3,7 @@ import { Component, AfterViewInit, inject,
     computed, effect, ViewChild, ElementRef } from '@angular/core';
 import { CommonModule, DatePipe, SlicePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
+import { DebitButtonComponent } from './components/shopping-basket/debit-button/debit-button';
 import { Router, RouterLink } from '@angular/router';
 import { BarcodeService } from '../../shared/services/barcode.service';
 import { SalesService } from '../../shared/services/sales';
@@ -11,6 +12,7 @@ import { FhmBridgeService } from '@shared/services/fhm-bridge.service';
 import { ShoppingBasketComponent } from './components/shopping-basket/shopping-basket';
 import { ThemeService } from '../../shared/services/theme.service';
 import { PosSearchFocusDirective } from '../../shared/directives/pos-search-focus.directive';
+import { CreditTabService } from '@shared/services/credit-tab.service';
 
 @Component({
   selector: 'app-pos',
@@ -21,6 +23,7 @@ import { PosSearchFocusDirective } from '../../shared/directives/pos-search-focu
     RouterLink,
     DatePipe,
     SlicePipe,
+    ShoppingBasketComponent,
     ShoppingBasketComponent,
     PosSearchFocusDirective
   ],
@@ -34,6 +37,7 @@ export class PosComponent implements AfterViewInit {
   public barcodeService = inject(BarcodeService);
   private scanBurstTimer: any = null;
   public isLookingUpOnline = signal<boolean>(false);
+  public creditTabService = inject(CreditTabService);
   // --- ΜΠΛΟΚΑΚΙ (CREDIT TABS) UI STATE ---
   public isCreditTabModalOpen = signal<boolean>(false);
   public isOpenTabsDrawerOpen = signal<boolean>(false);
@@ -73,16 +77,6 @@ public quickCreateModal = signal<{
   expireDate?: string;
   saveToCatalog: boolean;
 } | null>(null);
-
-// 2. Update `isAnyLocalModalOpen` so PosSearchFocusDirective yields focus while typing:
-public isAnyLocalModalOpen = computed(() => {
-  return (
-    !!this.editingProduct() ||
-    !!this.quickCreateModal() ||
-    !!this.basketComponent?.isReturnModalOpen() ||
-    !!this.basketComponent?.editingLine()
-  );
-});
   
 ngOnInit(): void {
     this.fhmBridge.startHealthMonitor(() => this.salesService.fiscalMode() === 'FISCAL_EXS2');
@@ -599,30 +593,41 @@ private isStructuredGs1Input(val: string): boolean {
     }
   }
 
-  public async settleCreditTabFromBar(
-    tabIds: string[],
-    customerName: string,
-    method: 'Cash' | 'Card'
-  ): Promise<void> {
-    const count = await this.salesService.settleCustomerTabs(tabIds, method);
-    if (count === 0) return;
+  public isAnyLocalModalOpen = computed(() => {
+  return (
+    !!this.salesService.activeModal() ||
+    !!this.editingProduct() ||
+    !!this.quickCreateModal() ||
+    !!this.basketComponent?.isReturnModalOpen() ||
+    !!this.basketComponent?.editingLine() ||
+    !!this.basketComponent?.debitButton?.isOpen()
+  );
+});
 
-    this.salesService.activeModal.set({
-      type: 'success',
-      title: '✅ Εξόφληση Μπλοκάκι',
-      message: `${customerName} (${count} ${count === 1 ? 'καρτέλα' : 'καρτέλες'}) εξοφλήθηκε με ${method}.`,
-      value: '',
-      onConfirm: () => {
-        this.salesService.closeModal();
-        this.salesService.triggerSearchFocus();
-      }
-    });
+public async settleCreditTabFromBar(
+  tabIds: string[],
+  customerName: string,
+  method: 'Cash' | 'Card'
+): Promise<void> {
+  const count = await this.creditTabService.settleCustomerTabs(tabIds, method);
+  if (count === 0) return;
 
-    setTimeout(() => {
-      if (this.salesService.activeModal()?.title?.includes('Εξόφληση')) {
-        this.salesService.closeModal();
-        this.salesService.triggerSearchFocus();
-      }
-    }, 2000);
-  }
+  this.salesService.activeModal.set({
+    type: 'success',
+    title: '✅ Εξόφληση Μπλοκάκι',
+    message: `${customerName} (${count} ${count === 1 ? 'καρτέλα' : 'καρτέλες'}) εξοφλήθηκε με ${method}.`,
+    value: '',
+    onConfirm: () => {
+      this.salesService.closeModal();
+      this.salesService.triggerSearchFocus();
+    }
+  });
+
+  setTimeout(() => {
+    if (this.salesService.activeModal()?.title?.includes('Εξόφληση')) {
+      this.salesService.closeModal();
+      this.salesService.triggerSearchFocus();
+    }
+  }, 2000);
+}
 }

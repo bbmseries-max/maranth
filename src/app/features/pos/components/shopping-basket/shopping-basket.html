@@ -130,13 +130,7 @@
         <span class="text-base leading-none">💳</span>
         <span>Card</span>
       </button>
-      <button type="button" 
-              (click)="salesService.processPayment('Debit')" 
-              [disabled]="salesService.basket().length === 0"
-              class="py-2.5 px-1 rounded-xl font-bold text-xs text-white bg-amber-500 hover:bg-amber-600 active:scale-95 transition-all shadow-sm disabled:opacity-40 disabled:cursor-not-allowed flex flex-col items-center justify-center gap-1">
-        <span class="text-base leading-none">🏦</span>
-        <span>Debt</span>
-      </button>
+      <app-debit-button />
     </div>
 
   </div>

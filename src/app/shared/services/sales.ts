@@ -55,6 +55,7 @@ export class SalesService {
   public readonly categories = this.catalogService.categories;
   public readonly suppliers = this.catalogService.suppliers;
   public readonly spoilageLogs = this.catalogService.spoilageLogs;
+  private isProcessingPayment = false;
 
   // POS Basket & UI state
   public basket = signal<BasketItem[]>(this.loadLocalData('maranth_basket', []));
@@ -464,6 +465,8 @@ public async processPayment(method: 'Cash' | 'Card' | 'Debit'): Promise<void> {
 
   // 1. Intercept 'Debit' (Μπλοκάκι) -> prompt for customer name, deduct stock, and save an open CreditTab
   if (method === 'Debit') {
+    let confirmedOnce = false; // Guard against Enter + Click double fire
+
     this.activeModal.set({
       type: 'prompt',
       inputType: 'text',
@@ -471,21 +474,41 @@ public async processPayment(method: 'Cash' | 'Card' | 'Debit'): Promise<void> {
       message: `Σύνολο: €${this.grandTotal().toFixed(2)}\nΕισάγετε όνομα πελάτη:`,
       value: '',
       onConfirm: async (customerVal: string) => {
-        const customerName = customerVal?.trim() || 'Πελάτης Μπλοκάκι';
-        const created = await this.createCreditTab(customerName);
-        if (created) {
-          this.activeModal.set({
-            type: 'success',
-            title: '📒 Αποθηκεύτηκε στο Μπλοκάκι',
-            message: `${created.customerName} — €${created.grandTotal.toFixed(2)}\n(Η αποθήκη ενημερώθηκε)`,
-            value: '',
-            onConfirm: () => {
-              this.closeModal();
-              this.triggerSearchFocus();
-            }
-          });
-        } else {
+        if (confirmedOnce || this.isProcessingPayment) return;
+        confirmedOnce = true;
+        this.isProcessingPayment = true;
+
+        try {
+          const customerName = customerVal?.trim() || 'Πελάτης Μπλοκάκι';
           this.closeModal();
+
+          const created = await this.createCreditTab(customerName);
+          if (created) {
+            this.activeModal.set({
+              type: 'success',
+              title: '📒 Αποθηκεύτηκε στο Μπλοκάκι',
+              message: `${created.customerName} — €${created.grandTotal.toFixed(2)}\n(Η αποθήκη ενημερώθηκε)`,
+              value: '',
+              onConfirm: () => {
+                this.closeModal();
+                this.triggerSearchFocus();
+              }
+            });
+
+            // Auto-close success modal after 1.5s (matching Cash/Card behavior)
+            setTimeout(() => {
+              if (this.activeModal()?.title?.includes('Μπλοκάκι')) {
+                this.closeModal();
+                this.triggerSearchFocus();
+              }
+            }, 1500);
+          }
+        } catch (err) {
+          console.error('[SalesService] Debit creation error:', err);
+          this.closeModal();
+          this.triggerSearchFocus();
+        } finally {
+          this.isProcessingPayment = false;
         }
       }
     });
@@ -775,7 +798,7 @@ public updateBasketLine(
   const newTab: CreditTab = {
     id: 'TAB-' + Math.random().toString(36).substring(2, 11).toUpperCase(),
     customerName: cleanName,
-    items: structuredClone(items),
+    items: JSON.parse(JSON.stringify(items)),
     subtotal: totals.subtotal,
     taxAmount: totals.taxAmount,
     grandTotal: totals.grandTotal,
@@ -784,7 +807,7 @@ public updateBasketLine(
     createdBy: cashierName
   };
 
-  // 1. Deduct physical stock once using CatalogService (same logic as processPayment)
+  // 1. Deduct physical stock once
   newTab.items.forEach((item) => {
     const productIdStr = String(item.product.id);
     if (!productIdStr.startsWith('MISC-') && !item.product.excludeFromInventoryCount) {
@@ -793,20 +816,25 @@ public updateBasketLine(
     }
   });
 
-  // 2. Update local signal & localStorage immediately (0 Firestore reads)
+  // 2. Clear basket & update local state immediately (before network I/O)
+  this.clearBasket();
+  this.isRefundMode.set(false);
+
   const updatedTabs = [newTab, ...this.creditTabs()];
   this.creditTabs.set(updatedTabs);
   if (typeof localStorage !== 'undefined') {
     localStorage.setItem('maranth_credit_tabs', JSON.stringify(updatedTabs));
   }
 
-  // 3. Save to Firestore (1 write)
+  // 3. Persist to Firestore
   if (this.db) {
-    await setDoc(doc(this.db, 'creditTabs', newTab.id), newTab);
+    try {
+      await setDoc(doc(this.db, 'creditTabs', newTab.id), newTab);
+    } catch (err) {
+      console.error('[SalesService] Failed to sync creditTab to Firestore:', err);
+    }
   }
 
-  this.clearBasket();
-  this.isRefundMode.set(false);
   return newTab;
 }
 
@@ -1025,7 +1053,7 @@ private async issueFiscalReceiptIfEnabled(
         groups.set(key, {
           customerName: display,
           tabIds: [tab.id],
-          items: structuredClone(tab.items),
+          items: JSON.parse(JSON.stringify(tab.items)),
           totalItemsCount: tab.items.length,
           grandTotal: tab.grandTotal,
           latestCreatedAt: tab.createdAt
@@ -1047,7 +1075,7 @@ private async issueFiscalReceiptIfEnabled(
           if (existing) {
             existing.quantity = parseFloat((existing.quantity + item.quantity).toFixed(3));
           } else {
-            g.items.push(structuredClone(item));
+            g.items.push(JSON.parse(JSON.stringify(item)));
           }
         }
       }
@@ -1057,5 +1085,61 @@ private async issueFiscalReceiptIfEnabled(
       (a, b) => new Date(b.latestCreatedAt).getTime() - new Date(a.latestCreatedAt).getTime()
     );
   });
+ public async recordSettledDebitTransaction(payload: {
+    items: BasketItem[];
+    subtotal: number;
+    taxAmount: number;
+    grandTotal: number;
+    paymentMethod: 'Cash' | 'Card';
+  }): Promise<TransactionRecord | null> {
+    const fiscalRes = await this.issueFiscalReceiptIfEnabled(
+      payload.items,
+      payload.grandTotal,
+      payload.paymentMethod
+    );
 
+    if (!fiscalRes.ok) {
+      this.activeModal.set({
+        type: 'warning',
+        title: '⚠️ Σφάλμα Σύνδεσης eXS II',
+        message: `Η απόδειξη εξόφλησης ΔΕΝ εκδόθηκε:\n${fiscalRes.error}\n\nΤο υπόλοιπο παρέμεινε ανοιχτό στο Μπλοκάκι.`,
+        value: '',
+        onConfirm: () => {
+          this.closeModal();
+          this.triggerSearchFocus();
+        }
+      });
+      return null;
+    }
+
+    const activeCashier = this.currentCashier() || 'Admin';
+    const tx: TransactionRecord & { fiscalMode?: string; fiscalSignature?: string } = {
+      id: 'TX-' + Math.random().toString(36).substring(2, 11).toUpperCase(),
+      timestamp: new Date().toISOString(),
+      cashier: activeCashier,
+      cashierId: activeCashier,
+      paymentMethod: payload.paymentMethod,
+      items: payload.items,
+      subtotal: payload.subtotal,
+      taxAmount: payload.taxAmount,
+      grandTotal: payload.grandTotal,
+      fiscalMode: this.fiscalMode(),
+      ...(fiscalRes.signature ? { fiscalSignature: fiscalRes.signature } : {})
+    };
+
+    // Keep newest at top, capped at 100 records
+    const updatedTxList = [tx, ...this.transactions()].slice(0, 100);
+    this.transactions.set(updatedTxList);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem('maranth_transactions', JSON.stringify(updatedTxList));
+    }
+
+    if (this.db) {
+      setDoc(doc(this.db, 'transactions', tx.id), tx).catch((err) =>
+        console.error('[SalesService] Failed to save settled debit tx:', err)
+      );
+    }
+
+    return tx;
+  }
 }

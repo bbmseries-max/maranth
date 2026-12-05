@@ -2,6 +2,7 @@ import { Component, inject, ViewChild, ElementRef, effect, signal } from '@angul
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
 import { SalesService } from '../../../../shared/services/sales';
+import { DebitButtonComponent } from './debit-button/debit-button';
 
 export interface SupplierOption {
   afm: string;
@@ -18,14 +19,15 @@ export interface SupplierOption {
 @Component({
   selector: 'app-shopping-basket',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, DebitButtonComponent],
   templateUrl: './shopping-basket.html',
   styleUrls: ['./shopping-basket.css']
 })
 export class ShoppingBasketComponent {
   public salesService = inject(SalesService);
-
+  
   @ViewChild('scrollViewport') private scrollViewport!: ElementRef<HTMLDivElement>;
+  @ViewChild(DebitButtonComponent) public debitButton?: DebitButtonComponent;
 
   // Bridge & Modal states
   public isReturnModalOpen = signal<boolean>(false);

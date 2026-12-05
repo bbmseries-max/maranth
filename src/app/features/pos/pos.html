@@ -15,7 +15,7 @@
          class="w-full mt-3 px-4 py-3 border border-slate-300 rounded-xl text-lg font-bold focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 text-primary bg-base"
          [value]="modal.value"
          (input)="modal.value = weightInput.value"
-         (keyup.enter)="modal.onConfirm(modal.value)"
+         (keydown.enter)="$event.preventDefault(); $event.stopPropagation(); modal.onConfirm(weightInput.value)"
          [attr.step]="(modal.inputType || (modal.title?.includes('Date') || modal.title?.includes('Data') ? 'date' : (modal.title?.includes('Μπλοκάκι') || modal.title?.includes('Reason') || modal.title?.includes('Πελάτη') ? 'text' : 'number'))) === 'number' ? '0.001' : null"
          autofocus />
 }
@@ -26,8 +26,12 @@
           <button class="px-5 py-2.5 font-bold rounded-xl bg-blue-600 text-white shadow-md hover:bg-blue-700 active:scale-95 transition-all" (click)="modal.onConfirm(modal.value)">Confirm</button>
         }
         @if (modal.type === 'warning' || modal.type === 'success') {
-          <button class="px-5 py-2.5 font-bold rounded-xl bg-red-600 text-white shadow-md hover:bg-red-700 active:scale-95 transition-all" (click)="salesService.closeModal()">Dismiss</button>
-        }
+  <button autofocus
+          class="px-5 py-2.5 font-bold rounded-xl bg-red-600 text-white shadow-md hover:bg-red-700 active:scale-95 transition-all"
+          (click)="salesService.closeModal(); salesService.triggerSearchFocus()">
+    Dismiss
+  </button>
+}
       </div>
     </div>
   </div>
@@ -260,11 +264,11 @@
 
   <div class="flex-1 flex flex-col md:flex-row overflow-hidden relative">
     
-    <!-- LEFT SIDEBAR -->
-    <aside class="w-full md:w-[280px] bg-slate-900 text-white flex-shrink-0 flex flex-col border-r border-slate-800 z-10 transition-all">
+  <!-- LEFT SIDEBAR -->
+    <aside class="w-full md:w-[280px] bg-slate-900 text-white flex-shrink-0 flex flex-col border-r border-slate-800 z-10 transition-all overflow-hidden">
       
       <!-- 2. THE 3 QUICK ACTION BUTTONS -->
-      <div class="flex gap-2 p-3 bg-base border-t border-line transition-colors duration-300">
+      <div class="flex gap-2 p-3 bg-base border-t border-line transition-colors duration-300 flex-shrink-0">
         
         <!-- REFUND BUTTON -->
         <button class="flex-1 flex flex-col items-center justify-center py-2 rounded-xl uppercase text-xs font-bold transition-all shadow-sm border"
@@ -299,165 +303,176 @@
         }
       </div>
 
-      <!-- 3. MOBILE CATEGORY TOGGLE -->
-      <div class="md:hidden p-3 bg-slate-800 border-y border-slate-700 cursor-pointer flex items-center justify-between"
+      <!-- 3. MOBILE CATEGORY & DEBIT TOGGLE -->
+      <div class="md:hidden p-3 bg-slate-800 border-y border-slate-700 cursor-pointer flex items-center justify-between flex-shrink-0"
            (click)="isSidebarMobileOpen.set(!isSidebarMobileOpen())">
         <div class="flex items-center gap-3">
           <span class="text-xl font-bold w-6 text-center">{{ isSidebarMobileOpen() ? '✕' : '☰' }}</span>
-          <span class="font-bold text-[15px]">Menu & Categories</span>
+          <span class="font-bold text-[15px]">Menu, Categories &amp; Debit</span>
         </div>
+        @if (creditTabService.groupedOpenCreditTabs().length > 0) {
+          <span class="px-2 py-0.5 rounded-full bg-amber-500 text-slate-950 font-mono text-xs font-black">
+            {{ creditTabService.groupedOpenCreditTabs().length }} • €{{ creditTabService.openCreditTotal().toFixed(2) }}
+          </span>
+        }
       </div>
 
-      <!-- 4A. NEWLY ADDED PRODUCTS QUEUE (Quick Edit after sale) -->
-      <details class="group border-b border-slate-800" open>
-        <summary class="flex justify-between items-center w-full p-3 font-bold text-amber-300 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer list-none outline-none">
-          <div class="flex items-center gap-2">
-            <span>🆕 Νέα Προϊόντα</span>
-            @if (salesService.newlyAddedProducts().length > 0) {
-              <span class="bg-amber-500 text-slate-950 text-[11px] font-black px-2 py-0.5 rounded-full">
-                {{ salesService.newlyAddedProducts().length }}
+      <!-- COLLAPSIBLE SIDEBAR BODY (Always visible on md+, toggled on mobile) -->
+      <div class="flex-1 flex-col min-h-0 overflow-hidden"
+           [ngClass]="isSidebarMobileOpen() ? 'flex' : 'hidden md:flex'">
+
+        <!-- 4A. NEWLY ADDED PRODUCTS QUEUE (Quick Edit after sale) -->
+        <details class="group border-b border-slate-800 flex-shrink-0" open>
+          <summary class="flex justify-between items-center w-full p-3 font-bold text-amber-300 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer list-none outline-none">
+            <div class="flex items-center gap-2">
+              <span>🆕 Νέα Προϊόντα</span>
+              @if (salesService.newlyAddedProducts().length > 0) {
+                <span class="bg-amber-500 text-slate-950 text-[11px] font-black px-2 py-0.5 rounded-full">
+                  {{ salesService.newlyAddedProducts().length }}
+                </span>
+              }
+            </div>
+            <span class="text-xs transition-transform duration-300 group-open:rotate-180">🔽</span>
+          </summary>
+
+          <div class="max-h-[160px] overflow-y-auto flex flex-col bg-slate-950/50 hide-scrollbar shadow-inner">
+            @for (prod of salesService.newlyAddedProducts(); track prod.id) {
+              <div class="flex items-center justify-between px-3 py-2 border-b border-slate-800/50 last:border-none hover:bg-slate-800/80 transition-colors gap-2">
+                <!-- Tap item to open Quick Edit modal -->
+                <button type="button"
+                        (click)="openQuickEdit(getLiveProduct(prod), $event)"
+                        class="flex-1 text-left min-w-0 focus:outline-none group/item">
+                  <div class="text-[13px] font-bold text-slate-200 group-hover/item:text-amber-300 truncate">
+                    ✏️ {{ getLiveProduct(prod).name }}
+                  </div>
+                  <div class="text-[11px] font-mono text-slate-400">
+                    {{ formatMoney(getLiveProduct(prod).price) }} • Stock: {{ getLiveProduct(prod).stockQuantity }}
+                  </div>
+                </button>
+
+                <!-- Remove from queue after reviewing/editing -->
+                <button type="button"
+                        (click)="salesService.dismissNewProduct(prod.id); $event.stopPropagation()"
+                        title="Ολοκληρώθηκε ο έλεγχος — Αφαίρεση από τη λίστα"
+                        class="px-2 py-1 rounded-lg text-xs font-black bg-emerald-600/20 text-emerald-400 hover:bg-emerald-600 hover:text-white border border-emerald-600/40 transition-colors flex-shrink-0">
+                  ✓
+                </button>
+              </div>
+            } @empty {
+              <div class="px-4 py-2.5 text-xs text-slate-500 italic">
+                Κανένα νέο προϊόν προς έλεγχο.
+              </div>
+            }
+          </div>
+        </details>
+
+        <!-- 4B. COLLAPSIBLE CATEGORIES CONTENT (Closed on open) -->
+        <details class="group border-b border-slate-800 flex-shrink-0">
+          <summary class="flex justify-between items-center w-full p-3 font-bold text-slate-300 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer list-none outline-none">
+            <span>📁 Categories</span>
+            <span class="text-xs transition-transform duration-300 group-open:rotate-180">🔽</span>
+          </summary>
+
+          <div class="max-h-[168px] overflow-y-auto flex flex-col bg-slate-950/50 hide-scrollbar shadow-inner">
+            <button (click)="selectCategory('ALL')" class="text-left px-4 py-2.5 text-[15px] font-semibold text-slate-300 hover:text-white hover:bg-slate-800 transition-colors border-b border-slate-800/50 focus:outline-none">
+              🌐 Show All Categories
+            </button>
+            @for (cat of categories(); track cat.id) {
+              <button (click)="selectCategory(cat.id)" class="text-left px-4 py-2.5 text-[15px] font-semibold text-slate-400 hover:text-white hover:bg-slate-800 transition-colors border-b border-slate-800/50 last:border-none focus:outline-none">
+                📁 {{ cat.name }}
+              </button>
+            }
+          </div>
+        </details>
+
+        <!-- 4C. EXPANDABLE GROUPED DEBIT CARDS (CreditTabService) -->
+        <div class="flex flex-col flex-1 min-h-0 mx-3 mt-2 mb-0 bg-panel rounded-t-xl rounded-b-none px-3 pt-2.5 pb-2.5 shadow-sm border border-b-0 border-line overflow-hidden">
+          <div class="flex justify-between items-center mb-2 flex-shrink-0">
+            <span class="text-xs font-black text-primary uppercase tracking-wider">📝 DEBIT</span>
+            @if (creditTabService.groupedOpenCreditTabs().length > 0) {
+              <span class="px-2 py-0.5 rounded bg-amber-500/20 text-blue-900 font-mono text-xs font-black">
+                {{ creditTabService.groupedOpenCreditTabs().length }} • €{{ creditTabService.openCreditTotal().toFixed(2) }}
               </span>
             }
           </div>
-          <span class="text-xs transition-transform duration-300 group-open:rotate-180">🔽</span>
-        </summary>
 
-        <div class="max-h-[210px] overflow-y-auto flex flex-col bg-slate-950/50 hide-scrollbar shadow-inner">
-          @for (prod of salesService.newlyAddedProducts(); track prod.id) {
-            <div class="flex items-center justify-between px-3 py-2.5 border-b border-slate-800/50 last:border-none hover:bg-slate-800/80 transition-colors gap-2">
-              <!-- Tap item to open Quick Edit modal -->
-              <button type="button"
-                      (click)="openQuickEdit(getLiveProduct(prod), $event)"
-                      class="flex-1 text-left min-w-0 focus:outline-none group/item">
-                <div class="text-[13px] font-bold text-slate-200 group-hover/item:text-amber-300 truncate">
-                  ✏️ {{ getLiveProduct(prod).name }}
-                </div>
-                <div class="text-[11px] font-mono text-slate-400">
-                  {{ formatMoney(getLiveProduct(prod).price) }} • Stock: {{ getLiveProduct(prod).stockQuantity }}
-                </div>
-              </button>
+          @if (creditTabService.groupedOpenCreditTabs().length > 0) {
+            <div class="grid grid-cols-1 gap-2 overflow-y-auto flex-1 pr-0.5 content-start">
+              @for (group of creditTabService.groupedOpenCreditTabs(); track group.customerName) {
+                <div class="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 flex flex-col gap-1.5">
+                  <!-- Clickable Header Row to Toggle Item Breakdown -->
+                  <button
+                    type="button"
+                    (click)="toggleDebitExpand(group.customerName)"
+                    class="w-full flex items-center justify-between gap-2 text-left focus:outline-none group/debit">
+                    <div class="flex items-center gap-1 min-w-0">
+                      <span class="text-[10px] text-amber-600 transition-transform duration-200"
+                            [class.rotate-90]="expandedDebitCustomer() === group.customerName.toLowerCase()">
+                        ▶
+                      </span>
+                      <span class="text-xs font-black text-primary group-hover/debit:text-blue-600 truncate">
+                        {{ group.customerName }}
+                      </span>
+                    </div>
+                    <span class="text-base font-mono font-black text-blue-900 shrink-0">
+                      €{{ group.grandTotal.toFixed(2) }}
+                    </span>
+                  </button>
 
-              <!-- Remove from queue after reviewing/editing -->
-              <button type="button"
-                      (click)="salesService.dismissNewProduct(prod.id); $event.stopPropagation()"
-                      title="Ολοκληρώθηκε ο έλεγχος — Αφαίρεση από τη λίστα"
-                      class="px-2 py-1 rounded-lg text-xs font-black bg-emerald-600/20 text-emerald-400 hover:bg-emerald-600 hover:text-white border border-emerald-600/40 transition-colors flex-shrink-0">
-                ✓
-              </button>
-            </div>
-          } @empty {
-            <div class="px-4 py-3 text-xs text-slate-500 italic">
-              Κανένα νέο προϊόν προς έλεγχο.
-            </div>
-          }
-        </div>
-      </details>
+                  <!-- Collapsible Itemized Product List -->
+                  @if (expandedDebitCustomer() === group.customerName.toLowerCase()) {
+                    <div class="px-2 py-1.5 rounded bg-panel/90 border border-amber-500/20 flex flex-col gap-1 max-h-28 overflow-y-auto">
+                      @for (item of group.items; track $index) {
+                        <div class="flex items-center justify-between gap-1.5 text-[11px] leading-tight">
+                          <span class="text-primary font-semibold truncate">
+                            <strong class="font-mono text-amber-700">{{ item.quantity }}×</strong> {{ item.product.name }}
+                          </span>
+                          <span class="font-mono font-bold text-muted shrink-0">
+                            €{{ (item.product.price * item.quantity).toFixed(2) }}
+                          </span>
+                        </div>
+                      }
+                    </div>
+                  }
 
-      <!-- 4B. COLLAPSIBLE CATEGORIES CONTENT (Closed on open) -->
-      <details class="group border-b border-slate-800">
-        <summary class="flex justify-between items-center w-full p-3 font-bold text-slate-300 hover:bg-slate-800 hover:text-white transition-colors cursor-pointer list-none outline-none">
-          <span>📁 Categories</span>
-          <span class="text-xs transition-transform duration-300 group-open:rotate-180">🔽</span>
-        </summary>
-
-        <div class="max-h-[168px] overflow-y-auto flex flex-col bg-slate-950/50 hide-scrollbar shadow-inner">
-          <button (click)="selectCategory('ALL')" class="text-left px-4 py-2.5 text-[15px] font-semibold text-slate-300 hover:text-white hover:bg-slate-800 transition-colors border-b border-slate-800/50 focus:outline-none">
-            🌐 Show All Categories
-          </button>
-          @for (cat of categories(); track cat.id) {
-            <button (click)="selectCategory(cat.id)" class="text-left px-4 py-2.5 text-[15px] font-semibold text-slate-400 hover:text-white hover:bg-slate-800 transition-colors border-b border-slate-800/50 last:border-none focus:outline-none">
-              📁 {{ cat.name }}
-            </button>
-          }
-        </div>
-      </details>
-      
-      <!-- Inside 280px Left Sidebar: Expandable Grouped DEBIT Cards -->
-<div class="hidden md:flex md:flex-col flex-1 mx-3 mt-2 mb-0 mobile-hide bg-panel rounded-t-xl rounded-b-none px-3 pt-2.5 pb-2.5 shadow-sm border border-b-0 border-line overflow-hidden">
-  <div class="flex justify-between items-center mb-2 flex-shrink-0">
-    <span class="text-xs font-black text-primary uppercase tracking-wider">📝 DEBIT</span>
-    @if (salesService.groupedOpenCreditTabs().length > 0) {
-      <span class="px-2 py-0.5 rounded bg-amber-500/20 text-blue-900 font-mono text-xs font-black">
-        {{ salesService.groupedOpenCreditTabs().length }} • €{{ salesService.openCreditTotal().toFixed(2) }}
-      </span>
-    }
-  </div>
-
-  @if (salesService.groupedOpenCreditTabs().length > 0) {
-    <div class="grid grid-cols-1 gap-2 overflow-y-auto flex-1 pr-0.5 content-start">
-      @for (group of salesService.groupedOpenCreditTabs(); track group.customerName) {
-        <div class="p-2.5 rounded-lg bg-amber-500/10 border border-amber-500/30 flex flex-col gap-1.5">
-          <!-- Clickable Header Row to Toggle Item Breakdown -->
-          <button
-            type="button"
-            (click)="toggleDebitExpand(group.customerName)"
-            class="w-full flex items-center justify-between gap-2 text-left focus:outline-none group/debit">
-            <div class="flex items-center gap-1 min-w-0">
-              <span class="text-[10px] text-amber-600 transition-transform duration-200"
-                    [class.rotate-90]="expandedDebitCustomer() === group.customerName.toLowerCase()">
-                ▶
-              </span>
-              <span class="text-xs font-black text-primary group-hover/debit:text-blue-600 truncate">
-                {{ group.customerName }}
-              </span>
-            </div>
-            <span class="text-base font-mono font-black text-blue-900 shrink-0">
-              €{{ group.grandTotal.toFixed(2) }}
-            </span>
-          </button>
-
-          <!-- Collapsible Itemized Product List -->
-          @if (expandedDebitCustomer() === group.customerName.toLowerCase()) {
-            <div class="px-2 py-1.5 rounded bg-panel/90 border border-amber-500/20 flex flex-col gap-1 max-h-28 overflow-y-auto">
-              @for (item of group.items; track $index) {
-                <div class="flex items-center justify-between gap-1.5 text-[11px] leading-tight">
-                  <span class="text-primary font-semibold truncate">
-                    <strong class="font-mono text-amber-700">{{ item.quantity }}×</strong> {{ item.product.name }}
-                  </span>
-                  <span class="font-mono font-bold text-muted shrink-0">
-                    €{{ (item.product.price * item.quantity).toFixed(2) }}
-                  </span>
+                  <!-- Cash / Card Settlement Buttons -->
+                  <div class="grid grid-cols-2 gap-1.5">
+                    <button type="button" (click)="settleCreditTabFromBar(group.tabIds, group.customerName, 'Cash')"
+                            class="py-1 rounded text-[11px] font-black bg-emerald-500/15 text-emerald-600 border border-emerald-500/30 hover:bg-emerald-500/25 active:scale-95 transition-all">
+                      💵 Cash
+                    </button>
+                    <button type="button" (click)="settleCreditTabFromBar(group.tabIds, group.customerName, 'Card')"
+                            class="py-1 rounded text-[11px] font-black bg-violet-500/15 text-violet-600 border border-violet-500/30 hover:bg-violet-500/25 active:scale-95 transition-all">
+                      💳 Card
+                    </button>
+                  </div>
                 </div>
               }
             </div>
+          } @else {
+            <div class="flex-1 flex items-center justify-center text-[11px] font-bold text-muted text-center">
+              Δεν υπάρχουν ανοιχτά υπόλοιπα
+            </div>
           }
-
-          <!-- Cash / Card Settlement Buttons -->
-          <div class="grid grid-cols-2 gap-1.5">
-            <button type="button" (click)="settleCreditTabFromBar(group.tabIds, group.customerName, 'Cash')"
-                    class="py-1 rounded text-[11px] font-black bg-emerald-500/15 text-emerald-600 border border-emerald-500/30 hover:bg-emerald-500/25 active:scale-95 transition-all">
-              💵 Cash
-            </button>
-            <button type="button" (click)="settleCreditTabFromBar(group.tabIds, group.customerName, 'Card')"
-                    class="py-1 rounded text-[11px] font-black bg-violet-500/15 text-violet-600 border border-violet-500/30 hover:bg-violet-500/25 active:scale-95 transition-all">
-              💳 Card
-            </button>
-          </div>
         </div>
-      }
-    </div>
-  } @else {
-    <div class="flex-1 flex items-center justify-center text-[11px] font-bold text-muted text-center">
-      Δεν υπάρχουν ανοιχτά υπόλοιπα
-    </div>
-  }
-</div>
+
+      </div>
 
       <!-- 5. BOTTOM ANCHOR (Live Dashboard Widget) -->
-<div class="mt-auto p-3 sticky bottom-0 bg-slate-900 border-t border-slate-800 z-20 flex-shrink-0">
-  <a routerLink="/reports"
-     [queryParams]="{ tab: 'dashboard' }"
-     class="bg-gradient-to-r from-indigo-600 to-purple-600 p-3.5 rounded-xl shadow-[0_0_15px_rgba(79,70,229,0.3)] cursor-pointer hover:shadow-[0_0_20px_rgba(79,70,229,0.5)] transition-all active:scale-95 flex items-center justify-between group no-underline outline-none border-none">
-    <div class="flex items-center gap-3">
-      <span class="relative flex h-3 w-3">
-        <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-75"></span>
-        <span class="relative inline-flex rounded-full h-3 w-3 bg-white"></span>
-      </span>
-      <span class="font-bold text-sm text-white tracking-wide">Live Dashboard</span>
-    </div>
-    <span class="text-white/80 group-hover:translate-x-1 group-hover:text-white transition-all">➡️</span>
-  </a>
-</div>
+      <div class="mt-auto p-3 sticky bottom-0 bg-slate-900 border-t border-slate-800 z-20 flex-shrink-0">
+        <a routerLink="/reports"
+           [queryParams]="{ tab: 'dashboard' }"
+           class="bg-gradient-to-r from-indigo-600 to-purple-600 p-3.5 rounded-xl shadow-[0_0_15px_rgba(79,70,229,0.3)] cursor-pointer hover:shadow-[0_0_20px_rgba(79,70,229,0.5)] transition-all active:scale-95 flex items-center justify-between group no-underline outline-none border-none">
+          <div class="flex items-center gap-3">
+            <span class="relative flex h-3 w-3">
+              <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-white opacity-75"></span>
+              <span class="relative inline-flex rounded-full h-3 w-3 bg-white"></span>
+            </span>
+            <span class="font-bold text-sm text-white tracking-wide">Live Dashboard</span>
+          </div>
+          <span class="text-white/80 group-hover:translate-x-1 group-hover:text-white transition-all">➡️</span>
+        </a>
+      </div>
     </aside>
 
     <section class="flex-1 flex flex-col bg-base relative overflow-hidden">
